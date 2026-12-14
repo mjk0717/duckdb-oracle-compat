@@ -137,11 +137,11 @@ SELECT dummy FROM dual;
 ----
 X
 
-# Loading the extension does not change DuckDB's default types or empty strings.
+# Native types stay intact. Empty SQL literals now select the NVL fallback.
 query III
 SELECT typeof(0::DECIMAL), typeof(DATE '2026-01-01'), length(NVL('', 'fallback'));
 ----
-DECIMAL(18,3)	DATE	0
+DECIMAL(18,3)	DATE	8
 
 statement error
 SELECT 1::NUMBER;

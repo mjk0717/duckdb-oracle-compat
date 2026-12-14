@@ -1,4 +1,7 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/planner/oracle_cast.hpp"
+#endif
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -172,6 +175,9 @@ unique_ptr<Expression> ExpressionBinder::CreateBoundComparison(ExpressionType co
                                                                unique_ptr<Expression> left,
                                                                unique_ptr<Expression> right, ErrorData &error) {
 	try {
+#ifdef DUCKDB_ORACLE_COMPAT
+		oracle_compat::NumericComparison(left, right);
+#endif
 		return BoundComparisonExpression::Bind(context, comparison_type, std::move(left), std::move(right), binder);
 	} catch (const std::exception &ex) {
 		error = ErrorData(ex);

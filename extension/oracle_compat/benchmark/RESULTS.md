@@ -25,3 +25,53 @@ Run `python extension/oracle_compat/benchmark/compare.py build/oracle/duckdb.exe
 * The series plan can discard the one-row DUAL input when its value is unused. The remaining direct gap of about 0.33 ms drops to 0.01 ms with prepared execution. This is consistent with extra work during parsing and planning.
 * The checked tree baseline tracks row identifiers and tests for loops. The acyclic baseline omits the path, row numbering and input materialization. The 4.07× ratio measures the combined cost of those differences. Both versions returned the same count and depth sum on the acyclic fixture. Never use the unchecked query on data that may contain cycles.
 * The tree case is a depth aggregate. It does not cover deep chains, path display, sorting siblings, leaf checks or many-to-many graphs. Their costs depend on depth and path count.
+
+## Conversions and empty strings
+
+The reference executable is the Windows x64 Release compatibility shell at `c692f51ccb`. The second executable contains the conversion changes. Both used one DuckDB thread pinned to the same logical processor on the Ryzen 7 5800X. The fixture holds one million rows. Each invocation of the script runs the executables in A, B, B, A order. It checks results from every query against the first warm-up and excludes data creation and two warm-up passes from the timings.
+
+```sh
+python extension/oracle_compat/benchmark/conversions.py build/oracle/duckdb-c692f51ccb.exe build/oracle/duckdb.exe --rounds 14
+```
+
+Use the same processor affinity for both executables. Run the command three times. Each run has 28 timed executions per query per executable. The time columns show medians of the three per-run medians in milliseconds. The change column is the median of the three paired changes. The numeric filter and arithmetic baseline use a numeric constant in place of numeric text. For nullable concatenation the baseline uses `concat(a,b)` to get equivalent results for the fixture, which always has a non-null second column. The other cases use identical SQL.
+
+| Case | Before ms | After ms | Change | Individual runs |
+|---|---:|---:|---:|---:|
+| numeric filter | 1.25755 | 1.29400 | +0.20% | -0.44% / +0.20% / +3.19% |
+| arithmetic | 1.32090 | 1.34290 | +1.45% | +1.45% / +0.11% / +4.61% |
+| union all + row | 1.35830 | 1.40230 | +3.36% | +1.77% / +4.42% / +3.36% |
+| union all 1M+1M | 1.62045 | 1.81430 | +13.12% | +2.29% / +13.12% / +14.22% |
+| NVL | 3.94770 | 3.82085 | -3.21% | -4.81% / -3.21% / -2.82% |
+| NVL2 | 2.20975 | 2.20525 | -0.20% | -1.56% / -0.20% / +2.37% |
+| text scan | 24.35560 | 24.01185 | -1.04% | -0.69% / -1.04% / -1.64% |
+| text &#124;&#124; text | 38.66700 | 38.86680 | -0.03% | -0.70% / +0.92% / -0.03% |
+| text &#124;&#124; number | 38.51700 | 38.96715 | +0.66% | +0.66% / +4.66% / -1.75% |
+| nullable &#124;&#124; | 43.13535 | 40.47365 | -6.92% | -6.92% / -5.58% / -6.93% |
+| listagg | 21.56555 | 21.29875 | -1.52% | -3.99% / -1.18% / -1.52% |
+| trim | 77.85825 | 15.93130 | -79.61% | -79.74% / -79.07% / -79.61% |
+| substr | 29.53275 | 30.05815 | +1.78% | +2.03% / +1.78% / +1.54% |
+| replace | 46.84660 | 46.46015 | -1.05% | -1.05% / -0.40% / -1.28% |
+| replace delete | 43.59205 | 43.30105 | -0.68% | -0.68% / -0.49% / -1.16% |
+
+The 1M + 1M UNION ALL case varied with the workload. The fixed-order median was 13.12% slower (about 0.19 ms). Reversing query order on alternate rounds with `--rounds 16 --alternate-order` measured +1.11%. Two focused runs on the same wide table with 128 samples per version measured -2.68% and +2.04% for direct execution, and -6.03% and -0.74% for prepared execution. A 5M + 5M narrow table check with 48 samples measured -1.53% direct and +2.01% prepared. The fixed-order slowdown remains unexplained. The group check runs at bind time and does not introduce a per-row cast for matching numeric columns. These measurements do not establish performance parity for other workloads.
+
+The TRIM inputs already have non-space ASCII boundaries. A boundary check avoids decoding the full string in this case. This speedup does not generalize to padded data. SUBSTR took an extra 0.53 ms per million values in the median run. Empty results are marked during the write. No general scan of string columns was added.
+
+### File load check
+
+The Parquet fixture contained one million rows with a BIGINT key and one VARCHAR column. Every tenth value was zero-byte text, another tenth was NULL and the remainder used `'text-item-' || i`. Alternating `CREATE OR REPLACE TEMP TABLE ... AS SELECT` in A, B, B, A order for 16 timed loads per variant took 41.91 ms without an extra projection and 44.81 ms with `CASE WHEN strlen(s)=0 THEN NULL ELSE s END` (+6.91%). Non-null counts were 900,000 and 800,000 respectively. The second table contained no zero-byte text. This measures the explicit SQL workaround on one file and one text column. The reader and the storage layer keep their native handling of empty text.
+
+### Regression coverage
+
+The seven compatibility SQL files passed under default settings, with the optimizer disabled and with warnings treated as errors. A broader selection including the compatibility suite, casts, set operators, CTEs, parser, joins, aggregate strings and related tests yielded 599 passes, 18 failures and six skips. These are file counts. This was a selected suite on the compatibility build. It did not use an Oracle server.
+
+The first failing assertions in the unmodified upstream files break down as follows.
+
+* Eight rely on distinct empty text, strict NULL concatenation or related plans. These include three join tests, four cast tests and a dollar-quoted literal test.
+* Two expect a NULL separator to produce a NULL `string_agg` result.
+* Five expect cross-group positional set operations to succeed.
+* One checks DuckDB's conversion error text for an invalid numeric string. The compatibility build rejects the literal during binding.
+* Two expect a syntax error for `MINUS`, which this fork already accepted before the conversion changes.
+
+The skipped files require `legacy_parser` (1), `tpch` (4) and `tpcds` (1).

@@ -19,6 +19,11 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/main/settings.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/oracle_cast.hpp"
+#endif
 
 #include <functional>
 
@@ -303,6 +308,47 @@ BindResult ExpressionBinder::BindHasErrorFunction(FunctionExpression &function, 
 
 BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t depth,
                                             unique_ptr<ParsedExpression> &expr_ptr) {
+#ifdef DUCKDB_ORACLE_COMPAT
+	const bool is_nvl2 = function.FunctionName() == "nvl2";
+	if ((function.FunctionName() == "nvl" || is_nvl2) && function.GetQualifiedName().Path().size() == 1 &&
+	    function.GetArguments().size() == (is_nvl2 ? 3U : 2U)) {
+		// NVL and NVL2 have asymmetric coercion. Bind once, then use the native COALESCE or CASE plan.
+		ErrorData error;
+		auto &parsed = function.GetArgumentsMutable();
+		unique_ptr<Expression> test;
+		if (is_nvl2) {
+			test = BindChild(parsed[0].GetExpressionMutable(), depth, error);
+		}
+		auto args = vector<unique_ptr<Expression>>::WithCapacity(2);
+		for (idx_t i = is_nvl2 ? 1 : 0; i < parsed.size(); i++) {
+			args.push_back(BindChild(parsed[i].GetExpressionMutable(), depth, error));
+		}
+		if (error.HasError()) {
+			return BindResult(std::move(error));
+		}
+		const auto &first_type = args[0]->GetReturnType();
+		if (first_type.id() == LogicalTypeId::VARCHAR) {
+			args[1] = BoundCastExpression::AddCastToType(context, std::move(args[1]), first_type);
+		} else if (first_type.IsNumeric()) {
+			oracle_compat::NumericLiteral(args[1]);
+		}
+		OperatorExpression op(ExpressionType::OPERATOR_COALESCE);
+		op.SetQueryLocation(function.GetQueryLocation());
+		auto type = ResolveCoalesceType(op, args);
+		if (is_nvl2) {
+			auto result = make_uniq<BoundCaseExpression>(type);
+			BoundCaseCheck check;
+			check.when_expr = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL,
+			                                                     LogicalType::BOOLEAN, std::move(test));
+			check.then_expr = std::move(args[0]);
+			result->CaseChecksMutable().push_back(std::move(check));
+			result->ElseMutable() = std::move(args[1]);
+			return BindResult(std::move(result));
+		}
+		return BindResult(
+		    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, std::move(type), std::move(args)));
+	}
+#endif
 	auto &func = BindFunction(function);
 
 	switch (func.type) {
@@ -417,6 +463,11 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 	}
 
 	// all children bound successfully - collect them (with their explicit names, if any) into the full argument list.
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (function.IsOperator()) {
+		oracle_compat::Arithmetic(function.FunctionName(), bound_children);
+	}
+#endif
 	// The positional/named split (and, for capturing functions, the alias capture) is resolved later per candidate
 	// overload.
 	vector<pair<Identifier, unique_ptr<Expression>>> arguments;

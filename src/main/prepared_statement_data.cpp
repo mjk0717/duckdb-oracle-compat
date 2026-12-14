@@ -166,6 +166,13 @@ void PreparedStatementData::Bind(ClientContext &context, const identifier_map_t<
 		auto &parameter_value = GetParameterValue(context, values, it.first, can_read_user_variable, variable_storage);
 		D_ASSERT(it.second);
 		const auto &value = parameter_value.GetValue();
+#ifdef DUCKDB_ORACLE_COMPAT
+		// A cached plan already knows the target type. Avoid parsing an empty string as a number or date.
+		if (value.type().id() == LogicalTypeId::VARCHAR && !value.IsNull() && StringValue::Get(value).empty()) {
+			it.second->SetValue(Value(it.second->return_type));
+			continue;
+		}
+#endif
 		auto cast_value = value.TryCastAs(context, it.second->return_type);
 		if (!cast_value) {
 			throw BinderException(

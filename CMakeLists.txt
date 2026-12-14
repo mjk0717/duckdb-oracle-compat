@@ -1416,6 +1416,15 @@ elseif(BUILD_MAIN_DUCKDB_LIBRARY)
 endif()
 duckdb_link_deferred_extension_libraries()
 
+# core_functions may be configured before the optional extension list is complete.
+if(DUCKDB_EXTENSION_ORACLE_COMPAT_SHOULD_LINK)
+  foreach(target duckdb_core_functions_string duckdb_core_functions_distributive)
+    if(TARGET ${target})
+      target_compile_definitions(${target} PRIVATE DUCKDB_ORACLE_COMPAT)
+    endif()
+  endforeach()
+endif()
+
 if(NOT EXTENSION_CONFIG_BUILD)
   if(PREBUILT_BINARY)
     message(STATUS "Prebuilt DuckDB helper libraries are built on demand")

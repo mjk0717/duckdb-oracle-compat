@@ -65,21 +65,68 @@ SELECT ROWNUM AS rn, nm FROM (SELECT nm FROM org ORDER BY nm) WHERE ROWNUM <= 3;
 | `NUMBER(p)`, `NUMBER(p,s)` | `DECIMAL(p,s)` | `1 <= p <= 18`, `0 <= s <= p`. Omitted scale defaults to zero. |
 | `VARCHAR2(n)`, `NVARCHAR2(n)` | `VARCHAR` | Positive length required. As with DuckDB `VARCHAR(n)`, the size is not enforced on writes. No BYTE/CHAR qualifiers or national character set conversion. |
 | `BINARY_FLOAT`, `BINARY_DOUBLE` | `FLOAT`, `DOUBLE` | Native DuckDB floating-point behavior. |
-| `NVL(x, y)` | `COALESCE(x, y)` | DuckDB type resolution and short-circuit evaluation. |
-| `NVL2(x, y, z)` | `CASE WHEN x IS NOT NULL THEN y ELSE z END` | DuckDB type resolution and evaluation. |
+| `NVL(x, y)` | `COALESCE(x, y)` | Character first operands select a character fallback. Numeric first operands accept numeric text literals. Evaluation short-circuits. |
+| `NVL2(x, y, z)` | `CASE WHEN x IS NOT NULL THEN y ELSE z END` | Applies the same type rule to y and z. |
 | `DECODE(x, search, result, ... [, default])` | Null-safe `CASE` | First match wins, NULL matches NULL, and omitted defaults yield NULL. DuckDB type resolution applies. One- and two-argument calls keep their existing behavior. |
 | `MINUS`, `MINUS ALL` | `EXCEPT`, `EXCEPT ALL` | Query blocks, including nested queries. |
 | `ROWNUM` | Input limit or `row_number() OVER ()` | One-based projection. Filters support a literal or parameter with `<`, `<=`, `=`, `>`, `>=` and top-level AND. The input limit precedes aggregation and final sorting. Sort in an inline view to get the top rows by a particular key. |
 | `SYSDATE`, `SYSTIMESTAMP` | Local timestamp truncated to seconds, timestamp with time zone | DuckDB transaction time and session time zone. Local time uses ICU. Real columns take precedence. |
 | `DUAL` | System view | One row with `DUMMY = 'X'`. A local table can shadow it. |
 
-The parser converts unqualified `NVL`, `NVL2` and multi-argument `DECODE` calls directly to expression nodes. These names take precedence over user functions in the compatibility build. Use schema-qualified names for custom functions. Type constructors run at bind time. Tables store native DuckDB types. SQL referring to compatibility names needs this build when it is parsed and bound.
+Unqualified `NVL`, `NVL2` and multi-argument `DECODE` calls become native expressions during parsing and binding. These names take precedence over user functions in the compatibility build. Use schema-qualified names for custom functions. Type constructors run at bind time. Tables store native DuckDB types. SQL referring to compatibility names needs this build when it is parsed and bound.
 
 The query translator runs only after the native grammar fails. It uses tokens and query blocks, and binds anonymous parameters in their original order. A translated statement needs another parser pass. For repeated statements, use prepared queries. Error locations can refer to generated SQL. Use DuckDB parameter syntax. This subset does not implement PL/SQL or arbitrary Oracle statements.
 
 Hierarchy execution materializes the input once and tracks a list of row identifiers per path. A recursive join runs for each depth. Deep chains can require quadratic path work, and branching graphs can have many paths to a single node. Use selective roots and a depth bound in `CONNECT BY` where appropriate. Sibling order, display paths, leaf and cycle flags add work. Simple depth aggregates without filters or trailing clauses skip the final join and sort.
 
-DuckDB's empty strings, implicit casts, date behavior and decimal arithmetic are unchanged. Bare `NUMBER` has no single fixed scale, and precision 19 through 38 would use 128-bit storage. Both forms are rejected. Calculations on supported columns may still widen under DuckDB's normal arithmetic rules.
+Bare `NUMBER` has no single fixed scale, and precision 19 through 38 would use 128-bit storage. Both forms are rejected. Calculations on supported columns may still widen under DuckDB's normal arithmetic rules.
+
+## Empty strings and type conversion
+
+The compatibility build applies these rules automatically. They affect writes, predicates, constraints and saved queries. Check SQL that relies on empty text being distinct from NULL before switching an application to this build.
+
+```sql
+SELECT '' IS NULL, '' = NULL, ' ' IS NULL;  -- true, NULL (unknown), false
+SELECT NVL('', 'missing'), 'A' || NULL, NULL || NULL;  -- missing, A, NULL
+SELECT '1.25' + 2, 1 = '1.4', 1 < '1.1';  -- 3.25, false, true
+SELECT 1 UNION ALL SELECT '';  -- 1 and NULL
+SELECT CAST(1 AS VARCHAR2(10)) UNION ALL SELECT '2';  -- both strings
+```
+
+* SQL character literals and empty text parameters become NULL. A space remains a character. `TRIM`, `LTRIM`, `RTRIM`, `SUBSTR` and `REPLACE` emit NULL for a zero-length result. A NULL replacement deletes the matched text. A NULL search string leaves the input unchanged. Empty configuration settings still work.
+* Character `||` and binary `CONCAT` keep the non-null operand. Two NULLs give NULL. Non-character scalar values use DuckDB's text representation. Date formats, decimal padding and locale-specific Oracle NLS settings are outside this subset.
+* With DuckDB's aggregate syntax, `LISTAGG(s ORDER BY i)` concatenates values without a delimiter. The aliases `string_agg` and `group_concat` keep their default comma. For all three names, an explicit NULL or empty delimiter contributes no characters.
+* Positional `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` and `MINUS` reject mixing text, numeric and temporal groups in the same position. Numeric widening uses native DuckDB types. Bare NULL adopts its peer's type. An explicit `CAST(NULL AS VARCHAR)` is still a character expression. Use explicit conversions when combining groups.
+* Recursive CTEs bind the anchor first. An untyped NULL or `''` in the anchor defaults to VARCHAR so a recursive term can append text. Use a typed anchor such as `CAST(NULL AS INTEGER)` for numeric recursion.
+* For arithmetic, comparisons, `IN` and `BETWEEN`, numeric character constants are converted at bind time. Signed decimal and exponent notation use a decimal point and support up to 18 digits after normalization. Two strings still compare as strings. DATE plus or minus an integer text literal uses days. This does not implement Oracle's general DATE and time arithmetic.
+* Existing rows, file scans, appender writes and arbitrary string-producing functions do not undergo a blanket empty-text pass. Previously persisted empty text stays distinct from NULL. To normalize such values explicitly, use `CASE WHEN length(s) = 0 THEN NULL ELSE s END`. The expression `NULLIF(s, '')` cannot do that here because its second argument becomes NULL.
+* Column-by-column text-to-number conversion retains DuckDB behavior. For example, comparing a VARCHAR column containing `'1.4'` directly with integer `1` can round the input. Use an explicit decimal scale such as `CAST(s AS NUMBER(12,2))` when fractional text is possible. Numeric SQL literals, decimal arithmetic, nondecimal formats and values outside the supported range can differ from Oracle.
+
+See the Oracle SQL reference for [set operators](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/The-UNION-ALL-INTERSECT-MINUS-Operators.html), [implicit conversions](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Data-Type-Comparison-Rules.html), [nulls](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Nulls.html) and [concatenation](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Concatenation-Operator.html).
+
+### CSV and Parquet input
+
+SQL literal conversion runs before file access. The readers keep their native behavior in direct scans, `COPY FROM` and `INSERT ... SELECT`.
+
+| Input | Default result for a VARCHAR column |
+| --- | --- |
+| CSV unquoted empty field or `""` | NULL |
+| CSV `""` with `allow_quoted_nulls=false` | Zero-byte text |
+| CSV empty field with `nullstr='NULL'` | Zero-byte text |
+| CSV field containing two single quotes | Two literal quote characters |
+| Parquet zero-byte UTF-8 value | Zero-byte text |
+| Parquet null | NULL |
+| A single space in either format | One space |
+
+To normalize only the columns that need it, use a projection at load time. `strlen` returns the number of bytes, so this preserves spaces and multibyte characters.
+
+```sql
+INSERT INTO people (id, name)
+SELECT id, CASE WHEN strlen(name) = 0 THEN NULL ELSE name END
+FROM read_parquet('people.parquet');
+```
+
+See the [DuckDB CSV reader options](https://duckdb.org/docs/data/csv/overview) and [Parquet null encoding](https://parquet.apache.org/docs/file-format/nulls/).
 
 ## Verify
 
@@ -90,6 +137,6 @@ python build/oracle/test/unittest.py "extension/oracle_compat/test/sql/*.test"
 python extension/oracle_compat/benchmark/compare.py build/oracle/duckdb.exe
 ```
 
-The SQL tests check results, errors and selected physical plans. Two upstream parser tests (`recovery_rules/statements.test` and `syntax_error_equivalence.test`) deliberately expect `MINUS` to fail. Run those negative checks with a standard DuckDB build.
+The SQL tests check results, errors and selected physical plans. Upstream tests for empty strings, NULL-propagating concatenation, cross-group set operations and invalid `MINUS` assume standard DuckDB semantics. Run those checks with a standard DuckDB build. To measure conversion costs against a saved earlier compatibility shell, run `python extension/oracle_compat/benchmark/conversions.py <previous-shell> <current-shell>`.
 
-The benchmark alternates native and compatibility queries in each single-threaded CLI session, verifies matching results, and prints median wall times in milliseconds. It excludes data creation, preparation and warm-up. Both sides use the same build. The tree case compares equivalent cycle checks. The additional unchecked case measures the cost of supporting cycles relative to a simpler query for known acyclic data. These measurements cannot establish general performance parity.
+`compare.py` alternates native and compatibility queries in each single-threaded CLI session, verifies matching results, and prints median wall times in milliseconds. It excludes data creation, preparation and warm-up. Both sides use the same build. The tree case compares equivalent cycle checks. The additional unchecked case measures the cost of supporting cycles relative to a simpler query for known acyclic data. See [the benchmark results](benchmark/RESULTS.md) for the separate cross-build comparison using `conversions.py`. These measurements cannot establish general performance parity.

@@ -1,0 +1,68 @@
+# name: extension/oracle_compat/test/sql/oracle_file_input.test
+# description: Empty text at CSV and Parquet scan and load boundaries
+# group: [oracle_compat]
+
+require oracle_compat
+
+require parquet
+
+# Build a fixture with a true zero-byte value, a NULL, a space and ordinary text.
+# An empty SQL literal would already be NULL before COPY writes the file.
+statement ok
+CREATE TABLE source_text AS
+SELECT * FROM (VALUES (1, repeat('x',0)), (2, NULL), (3,' '), (4,'abc')) t(id,s);
+
+statement ok
+COPY source_text TO '{TEST_DIR}/oracle_empty.csv' (FORMAT CSV, HEADER TRUE, FORCE_QUOTE (s));
+
+statement ok
+COPY source_text TO '{TEST_DIR}/oracle_empty.parquet' (FORMAT PARQUET);
+
+query IIII
+SELECT count(*),count(s),countif(strlen(s)=0),countif(s=' ') FROM read_csv('{TEST_DIR}/oracle_empty.csv');
+----
+4	2	0	1
+
+query IIII
+SELECT count(*),count(s),countif(strlen(s)=0),countif(s=' ')
+FROM read_csv('{TEST_DIR}/oracle_empty.csv', allow_quoted_nulls=false);
+----
+4	3	1	1
+
+query IIII
+SELECT count(*),count(s),countif(strlen(s)=0),countif(s=' ') FROM read_parquet('{TEST_DIR}/oracle_empty.parquet');
+----
+4	3	1	1
+
+statement ok
+CREATE TABLE loaded_text(id INTEGER, s VARCHAR2(64));
+
+statement ok
+COPY loaded_text FROM '{TEST_DIR}/oracle_empty.csv' (FORMAT CSV, HEADER TRUE);
+
+query IIII
+SELECT count(*),count(s),countif(strlen(s)=0),countif(s=' ') FROM loaded_text;
+----
+4	2	0	1
+
+statement ok
+TRUNCATE loaded_text;
+
+statement ok
+COPY loaded_text FROM '{TEST_DIR}/oracle_empty.parquet' (FORMAT PARQUET);
+
+query IIII
+SELECT count(*),count(s),countif(strlen(s)=0),countif(s=' ') FROM loaded_text;
+----
+4	3	1	1
+
+statement ok
+TRUNCATE loaded_text;
+
+statement ok
+INSERT INTO loaded_text SELECT id,CASE WHEN strlen(s)=0 THEN NULL ELSE s END FROM read_parquet('{TEST_DIR}/oracle_empty.parquet');
+
+query IIII
+SELECT count(*),count(s),countif(strlen(s)=0),countif(s=' ') FROM loaded_text;
+----
+4	2	0	1

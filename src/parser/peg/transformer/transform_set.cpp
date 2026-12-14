@@ -2,6 +2,9 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/default_expression.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/parser/token_iterator.hpp"
+#endif
 
 namespace duckdb {
 
@@ -135,6 +138,20 @@ PEGTransformerFactory::TransformStandardAssignment(PEGTransformer &transformer,
 		throw ParserException("SET can only contain a single value");
 	}
 	auto value = std::move(set_assignment[0]);
+#ifdef DUCKDB_ORACLE_COMPAT
+	// Configuration options use the empty string to clear a setting. Keep explicit NULL and SQL variables distinct.
+	if (set_variable_or_setting.scope != SetScope::VARIABLE &&
+	    value->GetExpressionClass() == ExpressionClass::CONSTANT &&
+	    value->Cast<ConstantExpression>().GetLiteral().IsNull()) {
+		const auto location = value->GetQueryLocation();
+		auto source = transformer.token_iterator.Source();
+		if (source && location.IsValid() && location.Start() < source->size() &&
+		    source->compare(location.Start(), 2, "''") == 0) {
+			value = ConstantExpression::String("");
+			value->SetQueryLocation(location);
+		}
+	}
+#endif
 	if (value->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		// SET value cannot be a column reference
 		auto &col_ref = value->Cast<ColumnRefExpression>();

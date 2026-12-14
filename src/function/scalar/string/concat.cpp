@@ -122,6 +122,33 @@ void StringConcatFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	}
 }
 
+#ifdef DUCKDB_ORACLE_COMPAT
+// Only the nullable character case differs from the native binary fast path.
+void OracleNullableConcat(DataChunk &args, Vector &result) {
+	const auto left = args.data[0].Values<string_t>();
+	const auto right = args.data[1].Values<string_t>();
+	auto output = FlatVector::Writer<string_t>(result, args.size());
+	for (idx_t i = 0; i < args.size(); i++) {
+		const auto a = left[i];
+		const auto b = right[i];
+		const idx_t a_size = a.IsValid() ? a.GetValue().GetSize() : 0;
+		const idx_t b_size = b.IsValid() ? b.GetValue().GetSize() : 0;
+		if (a_size + b_size == 0) {
+			output.WriteNull();
+			continue;
+		}
+		auto &value = output.WriteEmptyString(a_size + b_size);
+		if (a_size) {
+			memcpy(value.GetDataWriteable(), a.GetValue().GetData(), a_size);
+		}
+		if (b_size) {
+			memcpy(value.GetDataWriteable() + a_size, b.GetValue().GetData(), b_size);
+		}
+		value.Finalize();
+	}
+}
+#endif
+
 void ConcatOperator(DataChunk &args, ExpressionState &state, Vector &result) {
 	BinaryExecutor::Execute<string_t, string_t, string_t>(
 	    args.data[0], args.data[1], result, [&](string_t a, string_t b) {
@@ -248,6 +275,21 @@ void ConcatFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	if (info.return_type.id() == LogicalTypeId::LIST) {
 		return ListConcatFunction(args, state, result, info.is_operator);
 	}
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (info.return_type.id() == LogicalTypeId::VARCHAR && args.ColumnCount() == 2) {
+		for (idx_t side = 0; side < 2; side++) {
+			auto &input = args.data[side];
+			if (input.GetVectorType() == VectorType::CONSTANT_VECTOR && ConstantVector::IsNull(input)) {
+				result.Reference(args.data[1 - side]);
+				return;
+			}
+		}
+		if (args.data[0].Validity().CanHaveNull() || args.data[1].Validity().CanHaveNull()) {
+			return OracleNullableConcat(args, result);
+		}
+		return ConcatOperator(args, state, result);
+	}
+#endif
 	if (info.is_operator) {
 		return ConcatOperator(args, state, result);
 	}
@@ -334,7 +376,11 @@ void ResolveConcatTypesInternal(ResolveScalarFunctionTypesInput &input, bool is_
 		if (arg_type.id() == LogicalTypeId::LIST || arg_type.id() == LogicalTypeId::ARRAY) {
 			list_concat = true;
 		}
-		if (arg_type.id() != LogicalTypeId::BLOB) {
+		if (arg_type.id() != LogicalTypeId::BLOB
+#ifdef DUCKDB_ORACLE_COMPAT
+		    && arg_type.id() != LogicalTypeId::SQLNULL
+#endif
+		) {
 			all_blob = false;
 		}
 		if (arg_type.id() != LogicalTypeId::SQLNULL) {
@@ -458,6 +504,10 @@ ScalarFunction ConcatOperatorFun::GetFunction() {
 	ScalarFunction concat_op = ScalarFunction("||", {}, LogicalType::ANY, ConcatFunction, BindConcatOperator);
 	concat_op.GetSignature().AddParameter("arg1", LogicalType::ANY).AddParameter("arg2", LogicalType::ANY);
 	concat_op.SetResolveTypesCallback(ConcatOperatorResolveTypes);
+#ifdef DUCKDB_ORACLE_COMPAT
+	// Preserve NULL inputs through type resolution so a non-null peer can still be cast to VARCHAR.
+	concat_op.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	concat_op.SetStatisticsCallback(ConcatStats);
 	return concat_op;
 }

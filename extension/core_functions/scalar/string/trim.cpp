@@ -4,6 +4,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/function/scalar/text_result.hpp"
 #include "utf8proc.hpp"
 
 #include <string.h>
@@ -57,7 +58,27 @@ struct TrimOperator {
 
 template <bool LTRIM, bool RTRIM>
 static void UnaryTrimFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+#ifdef DUCKDB_ORACLE_COMPAT
+	auto &heap = StringVector::GetStringHeap(result);
+	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, [&](string_t input) -> optional<string_t> {
+		const auto size = input.GetSize();
+		if (!size) {
+			return {};
+		}
+		// Space is the only ASCII code point in the Unicode space separator category.
+		// Non-ASCII boundaries still go through the UTF-8 decoder.
+		const auto bytes = const_uchar_ptr_cast(input.GetData());
+		auto unchanged = [](unsigned char c) {
+			return c < 128 && c != ' ';
+		};
+		if ((!LTRIM || unchanged(bytes[0])) && (!RTRIM || unchanged(bytes[size - 1]))) {
+			return heap.AddString(input);
+		}
+		return TextResult(TrimOperator<LTRIM, RTRIM>::template Operation<string_t, string_t>(input, heap));
+	});
+#else
 	UnaryExecutor::ExecuteString<string_t, string_t, TrimOperator<LTRIM, RTRIM>>(args.data[0], result);
+#endif
 }
 
 static void GetIgnoredCodepoints(string_t ignored, unordered_set<int32_t> &ignored_codepoints) {
@@ -115,17 +136,23 @@ static void BinaryTrimFunction(DataChunk &input, ExpressionState &state, Vector 
 		    memcpy(output, data + begin, end - begin);
 
 		    target.Finalize();
-		    return target;
+		    return TextResult(target);
 	    });
 }
 
 ScalarFunctionSet TrimFun::GetFunctions() {
 	ScalarFunctionSet trim;
 	ScalarFunction unary({}, LogicalType::VARCHAR, UnaryTrimFunction<true, true>);
+#ifdef DUCKDB_ORACLE_COMPAT
+	unary.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	unary.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	trim.AddFunction(unary);
 
 	ScalarFunction binary({}, LogicalType::VARCHAR, BinaryTrimFunction<true, true>);
+#ifdef DUCKDB_ORACLE_COMPAT
+	binary.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	binary.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("characters", LogicalType::VARCHAR);
 	trim.AddFunction(binary);
 	return trim;
@@ -134,10 +161,16 @@ ScalarFunctionSet TrimFun::GetFunctions() {
 ScalarFunctionSet LtrimFun::GetFunctions() {
 	ScalarFunctionSet ltrim;
 	ScalarFunction unary({}, LogicalType::VARCHAR, UnaryTrimFunction<true, false>);
+#ifdef DUCKDB_ORACLE_COMPAT
+	unary.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	unary.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	ltrim.AddFunction(unary);
 
 	ScalarFunction binary({}, LogicalType::VARCHAR, BinaryTrimFunction<true, false>);
+#ifdef DUCKDB_ORACLE_COMPAT
+	binary.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	binary.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("characters", LogicalType::VARCHAR);
 	ltrim.AddFunction(binary);
 	return ltrim;
@@ -146,10 +179,16 @@ ScalarFunctionSet LtrimFun::GetFunctions() {
 ScalarFunctionSet RtrimFun::GetFunctions() {
 	ScalarFunctionSet rtrim;
 	ScalarFunction unary({}, LogicalType::VARCHAR, UnaryTrimFunction<false, true>);
+#ifdef DUCKDB_ORACLE_COMPAT
+	unary.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	unary.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	rtrim.AddFunction(unary);
 
 	ScalarFunction binary({}, LogicalType::VARCHAR, BinaryTrimFunction<false, true>);
+#ifdef DUCKDB_ORACLE_COMPAT
+	binary.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	binary.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("characters", LogicalType::VARCHAR);
 	rtrim.AddFunction(binary);
 	return rtrim;

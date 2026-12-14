@@ -122,6 +122,11 @@ struct StringAggFunction {
 unique_ptr<FunctionData> StringAggBind(BindAggregateFunctionInput &input) {
 	auto &arguments = input.GetArguments();
 	if (arguments.size() == 1) {
+#ifdef DUCKDB_ORACLE_COMPAT
+		if (input.GetBoundFunction().GetName() == "listagg") {
+			return make_uniq<StringAggBindData>("");
+		}
+#endif
 		// single argument: default to comma
 		return make_uniq<StringAggBindData>(",");
 	}
@@ -135,7 +140,13 @@ unique_ptr<FunctionData> StringAggBind(BindAggregateFunctionInput &input) {
 	auto separator_val = input.GetConstant(1);
 	string separator_string = ",";
 	if (separator_val.IsNull()) {
+#ifdef DUCKDB_ORACLE_COMPAT
+		// NULL is an absent delimiter. Keep the aggregate input, including its validity, untouched.
+		separator_string.clear();
+		arguments[1] = make_uniq<BoundConstantExpression>(Value(separator_string));
+#else
 		arguments[0] = make_uniq<BoundConstantExpression>(Value(LogicalType::VARCHAR));
+#endif
 	} else {
 		separator_string = separator_val.ToString();
 	}

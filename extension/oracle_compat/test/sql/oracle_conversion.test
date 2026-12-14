@@ -1,0 +1,265 @@
+# name: extension/oracle_compat/test/sql/oracle_conversion.test
+# description: Oracle empty character values, concatenation and implicit type conversion
+# group: [oracle_compat]
+
+require oracle_compat
+
+# Settings may use the empty string to clear an option. A SQL variable stores SQL data.
+statement ok
+SET VARIABLE empty_text = '';
+
+query T
+SELECT getvariable('empty_text') IS NULL;
+----
+true
+
+statement ok
+SET search_path='';
+
+query I
+SELECT length(current_setting('search_path'));
+----
+0
+
+query TTTTTTT
+SELECT '' IS NULL, '' = NULL, '' = '', '' <> 'x', ' ' IS NULL, E'' IS NULL, N'' IS NULL FROM dual;
+----
+true	NULL	NULL	NULL	false	true	true
+
+query TTIII
+SELECT NVL('', 'absent'), NVL2('', 'present', 'absent'), DECODE('', NULL, 1, 0), LENGTH(''), CAST('' AS INTEGER);
+----
+absent	absent	1	NULL	NULL
+
+query I
+SELECT COUNT(*) FROM dual WHERE '' = NULL;
+----
+0
+
+query TTTTTTT
+SELECT 'A'||NULL, NULL||'B', ''||'', 'a'||''||'b', 12||34, 0||NULL, CONCAT(NULL,NULL);
+----
+A	B	NULL	ab	1234	0	NULL
+
+query TTT
+SELECT 'Order '||42, DATE '2026-01-02'||'!', NULL::VARCHAR||'abc';
+----
+Order 42	2026-01-02!	abc
+
+query TT
+SELECT [1]||NULL, 'abc'::BLOB || NULL::BLOB;
+----
+NULL	NULL
+
+query TTTTT
+SELECT listagg(s ORDER BY i), listagg(s, '' ORDER BY i), listagg(s, NULL ORDER BY i),
+       listagg(s, ':' ORDER BY i), string_agg(s ORDER BY i)
+FROM (VALUES (1, 'a'), (2, ''), (3, 'b')) t(i,s);
+----
+ab	ab	ab	a:b	a,b
+
+query ITI
+WITH RECURSIVE t(n, path, k) AS (
+    SELECT 1, '', CAST(NULL AS INTEGER)
+    UNION ALL SELECT n+1, path||'x', n FROM t WHERE n<3
+)
+SELECT * FROM t ORDER BY n;
+----
+1	NULL	NULL
+2	x	1
+3	xx	2
+
+statement ok
+CREATE TABLE words (id INTEGER, a VARCHAR2(64), b VARCHAR2(64));
+
+statement ok
+INSERT INTO words VALUES (1,'x','y'),(2,'x',''),(3,'','y'),(4,NULL,NULL),(5,' ','zz'),(6,'a longer string','!');
+
+query ITTTT
+SELECT id, a IS NULL, b IS NULL, a||b, CONCAT(a,b) FROM words ORDER BY id;
+----
+1	false	false	xy	xy
+2	false	true	x	x
+3	true	false	y	y
+4	true	true	NULL	NULL
+5	false	false	 zz	 zz
+6	false	false	a longer string!	a longer string!
+
+query IIII
+SELECT count(a), count(trim(a)), count(substr(a,2)), count(a||b) FROM words;
+----
+4	3	1	5
+
+query TTTTTT
+SELECT TRIM(' '), LTRIM(' '), RTRIM(' '), TRIM('xx','x'), SUBSTR('abc',4), SUBSTR('abc',1,0);
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+query TTTTT
+SELECT TRIM(chr(12288)||'abc'||chr(12288)), TRIM(chr(12288)), TRIM('long text without padding'),
+       LTRIM('trim ')='trim ', RTRIM(' trim')=' trim';
+----
+abc	NULL	long text without padding	true	true
+
+query TTTT
+SELECT REPLACE('abc','b',''), REPLACE('abc',NULL,'x'), REPLACE('a','a',NULL), REPLACE('zz','z','');
+----
+ac	abc	NULL	NULL
+
+query IT
+SELECT id, REPLACE('xy',a,b) FROM words WHERE id<=4 ORDER BY 1;
+----
+1	yy
+2	y
+3	xy
+4	xy
+
+statement ok
+UPDATE words SET a='' WHERE id=1;
+
+query I
+SELECT count(*) FROM words WHERE a IS NULL;
+----
+3
+
+query II
+SELECT count(*), count(a||b)
+FROM (SELECT IF(i%3=0,NULL,'longer than 12') a, IF(i%2=0,NULL,'b') b FROM range(6000) t(i)) v;
+----
+6000	5000
+
+statement ok
+CREATE TABLE required_text(s VARCHAR2(10) NOT NULL);
+
+statement error
+INSERT INTO required_text VALUES ('');
+----
+NOT NULL
+
+statement ok
+PREPARE empty_param AS SELECT ?::VARCHAR IS NULL, 'x'||?::VARCHAR;
+
+query TT
+EXECUTE empty_param('', '');
+----
+true	x
+
+query TT
+EXECUTE empty_param(repeat('a',0), 'b');
+----
+true	xb
+
+query TT
+EXECUTE empty_param('a', '');
+----
+false	x
+
+# The string literal is a number in arithmetic, without integer rounding in predicates.
+query IIIIII
+SELECT '1.25'+2, 3-'2', '2'*3, '7'/2, '1.5'+'2.5', '  -2.5e-1 ' + 1;
+----
+3.25	1	6	3.5	4	0.75
+
+query TTTTTT
+SELECT 1='1.4', 1<'1.1', '1.1'>1, 1 IN ('1.4','2.3'), '1.5' IN (1,2), 1 BETWEEN '1.1' AND '2.1';
+----
+false	true	true	false	false	false
+
+query TTTT
+SELECT '01'='1', 1='01', 1=CAST('1.4' AS VARCHAR), DATE '2026-01-01'='2026-01-01';
+----
+false	true	false	true
+
+query TTT
+SELECT DATE '2026-01-01' + '2', '2' + DATE '2026-01-01', DATE '2026-01-03' - '2';
+----
+2026-01-03	2026-01-03	2026-01-01
+
+query TTT
+SELECT NVL('abc',0), NVL2(1,'yes',0), NVL2(NULL,'yes',0);
+----
+abc	yes	0
+
+query ITT
+SELECT id, NVL(a,42), typeof(NVL(a,42)) FROM words WHERE id IN (1,2) ORDER BY id;
+----
+1	42	VARCHAR
+2	x	VARCHAR
+
+query I
+SELECT NVL(CAST(NULL AS INTEGER),'3.25');
+----
+3.25
+
+statement error
+SELECT '12x'+1;
+----
+Invalid Oracle numeric literal
+
+statement error
+SELECT 1+'1234567890123456789';
+----
+exceeds 18 digits
+
+# Set operations resolve each position independently. An untyped NULL has no group.
+query II
+SELECT 1 AS id, 10 AS v UNION ALL SELECT 2,'' UNION ALL SELECT 3,20 ORDER BY 1;
+----
+1	10
+2	NULL
+3	20
+
+query T
+SELECT typeof(v) FROM (SELECT 1::NUMBER(4) v UNION ALL SELECT 2::BINARY_FLOAT UNION ALL SELECT 3::BINARY_DOUBLE) LIMIT 1;
+----
+DOUBLE
+
+query T
+SELECT CAST(1 AS VARCHAR2(10)) AS v UNION ALL SELECT '2' ORDER BY 1;
+----
+1
+2
+
+statement error
+SELECT 1 UNION ALL SELECT '2';
+----
+Incompatible Oracle set operation types in column 1
+
+statement error
+SELECT 1,DATE '2026-01-01' UNION SELECT 2,'2026-01-01';
+----
+Incompatible Oracle set operation types in column 2
+
+statement error
+SELECT 1 UNION ALL SELECT DATE '2026-01-01';
+----
+Incompatible Oracle set operation types in column 1
+
+statement error
+SELECT NULL UNION ALL SELECT 1 UNION ALL SELECT '2';
+----
+Incompatible Oracle set operation types in column 1
+
+statement error
+SELECT '1' INTERSECT SELECT 1;
+----
+Incompatible Oracle set operation types
+
+statement error
+SELECT 1 MINUS SELECT '1';
+----
+Incompatible Oracle set operation types
+
+statement error
+SELECT 1 UNION ALL SELECT CAST(NULL AS VARCHAR);
+----
+Incompatible Oracle set operation types
+
+# Native plans retain scan filters and avoid per-row parsing of a constant.
+query II nosort numeric_filter
+EXPLAIN (FORMAT JSON) SELECT id FROM words WHERE id >= 3;
+----
+
+query II nosort numeric_filter
+EXPLAIN (FORMAT JSON) SELECT id FROM words WHERE id >= '3';
+----

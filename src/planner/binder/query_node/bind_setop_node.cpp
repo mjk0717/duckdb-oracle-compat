@@ -16,6 +16,9 @@
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/common/enum_util.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/planner/oracle_cast.hpp"
+#endif
 
 namespace duckdb {
 
@@ -366,7 +369,11 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 			auto result_type = result.bound_children[0].types[i];
 			for (idx_t child_idx = 1; child_idx < result.bound_children.size(); ++child_idx) {
 				auto &child_types = result.bound_children[child_idx].types;
+#ifdef DUCKDB_ORACLE_COMPAT
+				result_type = oracle_compat::SetOperationType(context, result_type, child_types[i], i);
+#else
 				result_type = LogicalType::ForceMaxLogicalType(context, result_type, child_types[i]);
+#endif
 			}
 			if (!CanContainNulls()) {
 				if (ExpressionBinder::ContainsNullType(result_type)) {

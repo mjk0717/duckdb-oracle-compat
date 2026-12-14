@@ -184,18 +184,8 @@ static unique_ptr<ParsedExpression> TransformOracleNullFunction(const string &na
 	if (name == "decode") {
 		return TransformOracleDecode(args);
 	}
-	auto first = std::move(args[0].GetExpressionMutable());
-	auto second = std::move(args[1].GetExpressionMutable());
-	if (is_nvl) {
-		return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE, std::move(first), std::move(second));
-	}
-	auto result = make_uniq<CaseExpression>();
-	CaseCheck check;
-	check.when_expr = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(first));
-	check.then_expr = std::move(second);
-	result->CaseChecksMutable().push_back(std::move(check));
-	result->ElseMutable() = std::move(args[2].GetExpressionMutable());
-	return std::move(result);
+	// Preserve the call until the binder knows the result operand types.
+	return make_uniq<FunctionExpression>(Identifier(name), std::move(args));
 }
 #endif
 
@@ -2016,12 +2006,24 @@ PEGTransformerFactory::TransformPositionalExpression(PEGTransformer &transformer
 	return make_uniq<PositionalReferenceExpression>(NumericCast<idx_t>(index));
 }
 
+static unique_ptr<ParsedExpression> TransformTextLiteral(StringLiteralParseResult &literal) {
+#ifdef DUCKDB_ORACLE_COMPAT
+	// Only SQL expression literals are subject to this rule. Preserve names, parser options and binary literals.
+	if (literal.result.empty() && (literal.string_type == SpecialStringCharacter::STANDARD ||
+	                               literal.string_type == SpecialStringCharacter::ESCAPE_STRING ||
+	                               literal.string_type == SpecialStringCharacter::NATIONAL_STRING)) {
+		return ConstantExpression::Null();
+	}
+#endif
+	return literal.ToExpression();
+}
+
 // LiteralExpression <- StringLiteral / NumberLiteral / 'NULL' / 'TRUE' / 'FALSE'
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformLiteralExpression(PEGTransformer &transformer,
                                                                                ParseResult &choice_result) {
 	if (choice_result.Name() == "StringLiteral") {
 		auto &string_literal = choice_result.Cast<StringLiteralParseResult>();
-		return string_literal.ToExpression();
+		return TransformTextLiteral(string_literal);
 	}
 	return transformer.Transform<unique_ptr<ParsedExpression>>(choice_result);
 }
@@ -2040,7 +2042,7 @@ PEGTransformerFactory::FinalizeLiteralExpressionTrampoline(PEGTransformer &trans
 	unique_ptr<ParsedExpression> result;
 	if (choice_result.Name() == "StringLiteral") {
 		auto &string_literal = choice_result.Cast<StringLiteralParseResult>();
-		result = string_literal.ToExpression();
+		result = TransformTextLiteral(string_literal);
 	} else if (choice_result.Name() == "NumberLiteral") {
 		result = TransformNumberLiteral(transformer, choice_result);
 	} else {

@@ -5,6 +5,7 @@
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
+#include "duckdb/function/scalar/text_result.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "utf8proc.hpp"
@@ -281,12 +282,12 @@ void SubstringFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 		TernaryExecutor::Execute<string_t, int64_t, int64_t, string_t>(
 		    input_vector, offset_vector, length_vector, result,
 		    [&](string_t input_string, int64_t offset, int64_t length) {
-			    return OP::Substring(result, input_string, offset, length);
+			    return TextResult(OP::Substring(result, input_string, offset, length));
 		    });
 	} else {
 		BinaryExecutor::Execute<string_t, int64_t, string_t>(
 		    input_vector, offset_vector, result, [&](string_t input_string, int64_t offset) {
-			    return OP::Substring(result, input_string, offset, NumericLimits<uint32_t>::Maximum());
+			    return TextResult(OP::Substring(result, input_string, offset, NumericLimits<uint32_t>::Maximum()));
 		    });
 	}
 }
@@ -300,12 +301,12 @@ void SubstringFunctionASCII(DataChunk &args, ExpressionState &state, Vector &res
 		TernaryExecutor::Execute<string_t, int64_t, int64_t, string_t>(
 		    input_vector, offset_vector, length_vector, result,
 		    [&](string_t input_string, int64_t offset, int64_t length) {
-			    return SubstringASCII(result, input_string, offset, length);
+			    return TextResult(SubstringASCII(result, input_string, offset, length));
 		    });
 	} else {
 		BinaryExecutor::Execute<string_t, int64_t, string_t>(
 		    input_vector, offset_vector, result, [&](string_t input_string, int64_t offset) {
-			    return SubstringASCII(result, input_string, offset, NumericLimits<uint32_t>::Maximum());
+			    return TextResult(SubstringASCII(result, input_string, offset, NumericLimits<uint32_t>::Maximum()));
 		    });
 	}
 }
@@ -424,6 +425,9 @@ unique_ptr<BaseStatistics> SubstringStatsFromSharedPrefix(FunctionStatisticsInpu
 	}
 	if (result) {
 		PropagateStrictFunctionValidity(*result, input.child_stats);
+#ifdef DUCKDB_ORACLE_COMPAT
+		result->SetHasNull();
+#endif
 	}
 	return result;
 }
@@ -451,6 +455,9 @@ unique_ptr<BaseStatistics> SubstringGraphemePropagateStats(ClientContext &contex
 	auto result = StringStats::CreateUnknown(expr.GetReturnType());
 	StringStats::SetMaxStringLength(result, StringStats::MaxStringLength(input.child_stats[0]));
 	PropagateStrictFunctionValidity(result, input.child_stats);
+#ifdef DUCKDB_ORACLE_COMPAT
+	result.SetHasNull();
+#endif
 	return result.ToUnique();
 }
 
@@ -461,6 +468,9 @@ ScalarFunctionSet SubstringFun::GetFunctions() {
 
 	ScalarFunction three_arg({}, LogicalType::VARCHAR, SubstringFunction<SubstringUnicodeOp>, SubstringBind,
 	                         SubstringPropagateStats);
+#ifdef DUCKDB_ORACLE_COMPAT
+	three_arg.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	three_arg.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("start", LogicalType::BIGINT)
@@ -469,6 +479,9 @@ ScalarFunctionSet SubstringFun::GetFunctions() {
 
 	ScalarFunction two_arg({}, LogicalType::VARCHAR, SubstringFunction<SubstringUnicodeOp>, SubstringBind,
 	                       SubstringPropagateStats);
+#ifdef DUCKDB_ORACLE_COMPAT
+	two_arg.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	two_arg.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("start", LogicalType::BIGINT);
 	substr.AddFunction(two_arg);
 
@@ -482,6 +495,9 @@ ScalarFunctionSet SubstringGraphemeFun::GetFunctions() {
 
 	ScalarFunction three_arg({}, LogicalType::VARCHAR, SubstringFunction<SubstringGraphemeOp>, SubstringBind,
 	                         SubstringGraphemePropagateStats);
+#ifdef DUCKDB_ORACLE_COMPAT
+	three_arg.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	three_arg.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("start", LogicalType::BIGINT)
@@ -490,6 +506,9 @@ ScalarFunctionSet SubstringGraphemeFun::GetFunctions() {
 
 	ScalarFunction two_arg({}, LogicalType::VARCHAR, SubstringFunction<SubstringGraphemeOp>, SubstringBind,
 	                       SubstringGraphemePropagateStats);
+#ifdef DUCKDB_ORACLE_COMPAT
+	two_arg.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	two_arg.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("start", LogicalType::BIGINT);
 	substr_grapheme.AddFunction(two_arg);
 

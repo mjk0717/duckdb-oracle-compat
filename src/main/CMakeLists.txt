@@ -53,6 +53,9 @@ add_library_unity(
   retained_result_collection.cpp
   user_settings.cpp
   valid_checker.cpp)
+if(DUCKDB_EXTENSION_ORACLE_COMPAT_SHOULD_LINK)
+  target_compile_definitions(duckdb_main PRIVATE DUCKDB_ORACLE_COMPAT)
+endif()
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_main>
     PARENT_SCOPE)

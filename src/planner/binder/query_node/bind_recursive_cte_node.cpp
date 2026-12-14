@@ -36,7 +36,16 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
 	result.types = left.types;
-	vector<LogicalType> internal_types = left.types;
+#ifdef DUCKDB_ORACLE_COMPAT
+	// Recursive references need a concrete type before the recursive term is bound. Allow an untyped NULL
+	// (including an empty string) to start a text path. Explicitly typed anchors keep their declared type.
+	for (auto &type : result.types) {
+		if (type.id() == LogicalTypeId::SQLNULL) {
+			type = LogicalType::VARCHAR;
+		}
+	}
+#endif
+	vector<LogicalType> internal_types = result.types;
 	vector<unique_ptr<Expression>> key_targets, payload_aggregates;
 
 	// names are picked from the LHS, unless aliases are explicitly specified

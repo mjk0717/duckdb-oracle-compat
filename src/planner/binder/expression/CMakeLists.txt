@@ -23,6 +23,10 @@ add_library_unity(
   bind_type_expression.cpp
   bind_unnest_expression.cpp
   bind_window_expression.cpp)
+if(DUCKDB_EXTENSION_ORACLE_COMPAT_SHOULD_LINK)
+  target_compile_definitions(duckdb_bind_expression PRIVATE DUCKDB_ORACLE_COMPAT)
+  target_sources(duckdb_bind_expression PRIVATE oracle_cast.cpp)
+endif()
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_bind_expression>
     PARENT_SCOPE)

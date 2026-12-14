@@ -20,6 +20,13 @@ BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t dep
 		if (param_data_it != parameter_data.end()) {
 			// it has! emit a constant directly
 			auto &data = param_data_it->second;
+#ifdef DUCKDB_ORACLE_COMPAT
+			// A supplied value can also be bound directly into a newly planned statement.
+			const auto &value = data.GetValue();
+			if (value.type().id() == LogicalTypeId::VARCHAR && !value.IsNull() && StringValue::Get(value).empty()) {
+				return BindResult(make_uniq<BoundConstantExpression>(Value(), expr.GetAlias()));
+			}
+#endif
 			auto return_type = parameters->GetReturnType(parameter_id);
 			bool is_literal =
 			    return_type.id() == LogicalTypeId::INTEGER_LITERAL || return_type.id() == LogicalTypeId::STRING_LITERAL;
@@ -36,6 +43,12 @@ BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t dep
 	    PreparedStatement::AllowsUserVariableFallback(parameter_id)) {
 		Value variable_value;
 		if (ClientConfig::GetConfig(context).GetUserVariable(parameter_id, variable_value)) {
+#ifdef DUCKDB_ORACLE_COMPAT
+			if (variable_value.type().id() == LogicalTypeId::VARCHAR && !variable_value.IsNull() &&
+			    StringValue::Get(variable_value).empty()) {
+				variable_value = Value();
+			}
+#endif
 			auto constant = make_uniq<BoundConstantExpression>(std::move(variable_value), expr.GetAlias());
 			return BindResult(std::move(constant));
 		}

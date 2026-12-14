@@ -1,4 +1,7 @@
 #include "duckdb/parser/expression/between_expression.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/planner/oracle_cast.hpp"
+#endif
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -19,6 +22,14 @@ BindResult ExpressionBinder::BindExpression(BetweenExpression &expr, idx_t depth
 		return BindResult(std::move(error));
 	}
 
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (input->GetReturnType().IsNumeric() || lower->GetReturnType().IsNumeric() ||
+	    upper->GetReturnType().IsNumeric()) {
+		oracle_compat::NumericLiteral(input);
+		oracle_compat::NumericLiteral(lower);
+		oracle_compat::NumericLiteral(upper);
+	}
+#endif
 	auto input_sql_type = ExpressionBinder::GetExpressionReturnType(*input);
 	auto lower_sql_type = ExpressionBinder::GetExpressionReturnType(*lower);
 	auto upper_sql_type = ExpressionBinder::GetExpressionReturnType(*upper);

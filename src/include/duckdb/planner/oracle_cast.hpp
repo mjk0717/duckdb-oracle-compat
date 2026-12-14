@@ -1,0 +1,14 @@
+#pragma once
+
+#include "duckdb/planner/expression.hpp"
+
+namespace duckdb {
+namespace oracle_compat {
+
+void NumericLiteral(unique_ptr<Expression> &expr);
+void NumericComparison(unique_ptr<Expression> &left, unique_ptr<Expression> &right);
+void Arithmetic(const Identifier &name, vector<unique_ptr<Expression>> &args);
+LogicalType SetOperationType(ClientContext &context, const LogicalType &left, const LogicalType &right, idx_t column);
+
+} // namespace oracle_compat
+} // namespace duckdb

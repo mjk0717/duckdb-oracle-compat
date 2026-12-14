@@ -14,6 +14,9 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/function/function_binder.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/planner/oracle_cast.hpp"
+#endif
 
 namespace duckdb {
 
@@ -33,7 +36,23 @@ LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector
 	bool is_in_operator = (op.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	                       op.GetExpressionType() == ExpressionType::COMPARE_NOT_IN);
 	const auto decimal_width_limit = binder.GetDecimalWidthLimit();
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (is_in_operator && children[0]->GetReturnType().id() == LogicalTypeId::VARCHAR) {
+		for (idx_t i = 1; i < children.size(); i++) {
+			if (children[i]->GetReturnType().IsNumeric()) {
+				oracle_compat::NumericLiteral(children[0]);
+				max_type = ExpressionBinder::GetExpressionReturnType(*children[0]);
+				break;
+			}
+		}
+	}
+#endif
 	for (idx_t i = 1; i < children.size(); i++) {
+#ifdef DUCKDB_ORACLE_COMPAT
+		if (is_in_operator && children[0]->GetReturnType().IsNumeric()) {
+			oracle_compat::NumericLiteral(children[i]);
+		}
+#endif
 		auto child_return = ExpressionBinder::GetExpressionReturnType(*children[i]);
 		if (is_in_operator) {
 			// If it's IN/NOT_IN operator, adjust DECIMAL and VARCHAR returned type.
