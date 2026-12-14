@@ -2,6 +2,18 @@
 
 This opt-in build lets the local DuckDB engine execute a subset of Oracle SQL. It requires no Oracle server or client. A normal DuckDB build does not register these names.
 
+## Windows x64 JDBC driver
+
+Download [the v1.0.1 JAR](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.1/duckdb-oracle-compat-jdbc-v1.0.1-windows-x64.jar) and its [SHA-256 checksum](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.1/duckdb-oracle-compat-jdbc-v1.0.1-windows-x64.jar.sha256). The JAR includes the native Windows x64 engine.
+
+In DBeaver, create a separate driver with this JAR as its only library. Set the driver class to `org.duckdb.DuckDBDriver`. Use `jdbc:duckdb:` for an in-memory database or `jdbc:duckdb:D:/data/example.duckdb` for a file. When upgrading, replace the previous JAR and restart DBeaver to reload the native library.
+
+The following query returns `a`, `123.457` and `a#b#` in v1.0.1.
+
+```sql
+SELECT 'a'::VARCHAR2, '123.4567'::NUMBER, REGEXP_REPLACE('a1b2', '[0-9]', '#') FROM dual;
+```
+
 ## Build and run
 
 From the repository root, use a shell with CMake, Ninja, Python 3 and a C++ compiler on the path. On Windows, use a Visual Studio x64 developer shell.
@@ -62,9 +74,9 @@ SELECT ROWNUM AS rn, nm FROM (SELECT nm FROM org ORDER BY nm) WHERE ROWNUM <= 3;
 
 | Input | DuckDB representation | Limits |
 | --- | --- | --- |
-| `NUMBER` | `DECIMAL(18,3)` | In the v1.0.1 source, casts and column declarations use DuckDB's default precision and scale. |
+| `NUMBER` | `DECIMAL(18,3)` | Since v1.0.1, casts and column declarations use DuckDB's default precision and scale. |
 | `NUMBER(p)`, `NUMBER(p,s)` | `DECIMAL(p,s)` | `1 <= p <= 18`, `0 <= s <= p`. Omitted scale defaults to zero. |
-| `VARCHAR2` as a cast target | `VARCHAR` | The v1.0.1 source accepts `'a'::VARCHAR2`, `CAST(42 AS VARCHAR2)` and `TRY_CAST(x AS VARCHAR2)`. Column declarations still require a length. |
+| `VARCHAR2` as a cast target | `VARCHAR` | v1.0.1 accepts `'a'::VARCHAR2`, `CAST(42 AS VARCHAR2)` and `TRY_CAST(x AS VARCHAR2)`. Column declarations still require a length. |
 | `VARCHAR2(n)`, `NVARCHAR2(n)` | `VARCHAR` | A supplied length must be positive. As with DuckDB `VARCHAR(n)`, the size is not enforced on writes. No BYTE/CHAR qualifiers or national character set conversion. |
 | `BINARY_FLOAT`, `BINARY_DOUBLE` | `FLOAT`, `DOUBLE` | Native DuckDB floating-point behavior. |
 | `NVL(x, y)` | `COALESCE(x, y)` | Character first operands select a character fallback. Numeric first operands accept numeric text literals. Evaluation short-circuits. |
@@ -87,7 +99,7 @@ Bare `NUMBER` uses a fixed scale in this fork. [Oracle's unconstrained NUMBER](h
 
 ## Regular expressions
 
-The **unreleased v1.0.1 source** adds Oracle-style LIKE, INSTR, SUBSTR and REPLACE operations to the REGEXP_COUNT support shipped in v1.0.0. The v1.0.0 JDBC driver retains DuckDB's original REGEXP_REPLACE behavior.
+Version 1.0.1 adds `REGEXP_LIKE`, `REGEXP_INSTR`, `REGEXP_SUBSTR` and Oracle-style `REGEXP_REPLACE` to the `REGEXP_COUNT` support shipped in v1.0.0. When upgrading, check any three-argument `REGEXP_REPLACE` calls that depend on replacing only the first match. Use `main.regexp_replace` to retain that behavior.
 
 All five calls take `source_char, pattern` first. Optional arguments are positional and follow the order shown below.
 
