@@ -162,6 +162,20 @@ static const char *WholeDurationUnit(const interval_t &value) {
 const char *TemporalFunction(ClientContext &context, const Identifier &name, bool is_operator,
                              vector<unique_ptr<Expression>> &args) {
 	using Id = LogicalTypeId;
+	if (!is_operator && args.size() == 3 && name == "__ora_format_date") {
+		auto type = args[0]->GetReturnType().id();
+		if (type == Id::TIMESTAMP_NS) {
+			return "__ora_format_ns";
+		}
+		if (type == Id::TIMESTAMP_TZ || type == Id::TIMESTAMP_TZ_NS) {
+			args[0] = BoundCastExpression::AddCastToType(context, std::move(args[0]), LogicalType::TIMESTAMP);
+		}
+		return nullptr;
+	}
+	if (!is_operator && args.size() == 3 && name == "__ora_format_number") {
+		NumericLiteral(args[0]);
+		return nullptr;
+	}
 	if (!is_operator && args.size() == 4 && name == "__ora_between_ds" &&
 	    (args[0]->GetReturnType().id() == Id::TIMESTAMP_TZ || args[1]->GetReturnType().id() == Id::TIMESTAMP_TZ)) {
 		return "__ora_between_instants";
@@ -177,6 +191,29 @@ const char *TemporalFunction(ClientContext &context, const Identifier &name, boo
 		return is_date(id) || id == Id::TIMESTAMP || id == Id::TIMESTAMP_TZ;
 	};
 	if (!is_operator) {
+		if (name == "trunc") {
+			if (left == Id::TIMESTAMP_NS) {
+				return "__ora_trunc_ns";
+			}
+			if (left == Id::TIMESTAMP_MS) {
+				return "__ora_trunc";
+			}
+			if (left == Id::VARCHAR) {
+				// An alphabetic unit disambiguates TRUNC('2024-02-29','MM') from TRUNC('123.45','1').
+				if (args.size() == 2 && args[1]->GetReturnType().id() == Id::VARCHAR && args[1]->IsFoldable()) {
+					Value unit;
+					if (ExpressionExecutor::TryEvaluateScalar(context, *args[1], unit) && !unit.IsNull()) {
+						auto &text = StringValue::Get(unit);
+						if (!text.empty() && StringUtil::CharacterIsAlpha(text[0])) {
+							args[0] =
+							    BoundCastExpression::AddCastToType(context, std::move(args[0]), LogicalType::TIMESTAMP);
+							return "__ora_trunc";
+						}
+					}
+				}
+				NumericLiteral(args[0]);
+			}
+		}
 		if (args.size() == 1 && (name == "__ora_date" || name == "__ora_try_date")) {
 			// Do not round nanoseconds to microseconds before truncating the time of day.
 			if (left == Id::TIMESTAMP_NS) {

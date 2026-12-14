@@ -110,3 +110,35 @@ A fixed interval on TIMESTAMP retains the built-in monotone operator when the in
 All eight extension SQL files passed under default settings, with the optimizer disabled and with warnings treated as errors. An independent check against Python's proleptic Gregorian calendar found zero ADD_MONTHS mismatches across 15,120 combinations of day, month, year and signed offset. The fixture covered 18 selected years from 1500 through 2400, days 1, 15, 16, 27, 28, the final two days of each month and ten offsets from -25 to +25. A file-backed check reopened a table and a view with a leap-day timestamp and an interval crossing midnight.
 
 The wider run used `--test-config extension/oracle_compat/test/linked.json` to load the extension in the test harness. Of 710 selected SQL files, 670 passed, 34 failed and six required unavailable extensions. The failures include all 18 files already noted for the conversion run. The other 16 first differences cover date cast results and diagnostics, accepted calendar ranges and infinities, interval precision and normalization, and mixed interval-family operations. No upstream expectations were edited. These tests used the local Windows fork and the Oracle reference documentation. No live Oracle database was used.
+
+## Oracle format models
+
+The Windows x64 Release reference is `70aaff3f3e`. Each case processed one million rows on one DuckDB thread. Both shells ran on logical CPU 6. Each run followed A, B, B, A order with two warm-up passes per session and four timed rounds per session. Query order reverses on alternate rounds. The table reports medians across three runs, with eight timed executions per build per run. The percentage column uses the median of paired changes. The harness compares every aggregate result with the reference.
+
+```sh
+python extension/oracle_compat/benchmark/format_ops.py build/oracle/duckdb-70aaff3f3e.exe build/oracle/duckdb.exe --rounds 4 --alternate-order
+```
+
+The first eight rows use the same SQL in both versions. The last three compare new masks with expressions that return the same output on this fixture. The references use the previous `YY` parser for dates in 2000–2019, `strftime(d,'%A')` for unpadded English weekday names and `printf('%,.2f',n)` for positive grouped numbers with a fractional part of 0.25.
+
+| Case | Before ms | After ms | Change | Individual runs |
+|---|---:|---:|---:|---:|
+| date control | 1.75830 | 1.70025 | -3.73% | -5.35% / -1.63% / -3.73% |
+| TO_DATE compact | 60.41605 | 30.90150 | -48.85% | -49.22% / -48.51% / -48.85% |
+| TO_DATE separated | 64.25335 | 32.82550 | -48.96% | -48.96% / -48.84% / -49.00% |
+| TO_DATE time | 77.91350 | 33.68940 | -56.81% | -56.76% / -56.81% / -56.88% |
+| TO_CHAR date | 69.77535 | 48.87265 | -30.03% | -30.50% / -30.03% / -29.64% |
+| TO_CHAR time | 84.21530 | 47.28805 | -43.85% | -43.85% / -43.44% / -44.24% |
+| TRUNC month | 31.49510 | 31.11690 | -1.20% | -1.20% / -0.57% / -1.34% |
+| TRUNC number | 3.05560 | 2.96795 | -2.87% | -3.63% / -2.87% / -0.44% |
+| RR date | 60.68835 | 53.70730 | -11.70% | -11.70% / -11.15% / -11.96% |
+| FMDay | 73.13140 | 57.21260 | -21.69% | -21.25% / -21.83% / -21.69% |
+| grouped decimal | 174.93735 | 57.95935 | -66.87% | -67.07% / -66.87% / -66.76% |
+
+An intermediate build took 1.14% longer for `TO_CHAR` with a timestamp. A subsequent build took 4.99% longer for the matching `TO_DATE` input. The final implementation uses fixed offsets for four common layouts, writes directly into the output vector and falls back to the general input parser for noncanonical text. The measurements cover bulk queries with constant masks. Short ad hoc SQL, alternative separators, locale-specific names and concurrency can have different costs.
+
+### Validation
+
+All nine extension SQL files passed under the default settings, with optimization disabled and with warnings treated as errors. The wider linked run had 671 passes, 34 failures and six skips. The same 34 upstream files failed at the reference commit. The skipped tests require the legacy parser, TPC-DS or TPC-H. No upstream test expectations were changed.
+
+A separate check compared 10,000 generated dates and times from years 1–9999 and fixed-point numbers against Python datetime and Decimal rounding with no mismatches. A saved view using the three conversion and truncation functions also returned the expected results after reopening the database. The checks used the [Oracle format documentation](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Format-Models.html). No live Oracle database was used.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/parser/oracle_format.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -24,84 +25,59 @@ inline unique_ptr<ParsedExpression> DateSeconds(unique_ptr<ParsedExpression> tim
 	return make_uniq<FunctionExpression>(Identifier(try_cast ? "__ora_try_date" : "__ora_date"), std::move(args));
 }
 
-// Translate once before binding. strptime and strftime compile a constant format into their bind data.
-inline string DateFormat(const string &format, bool output) {
-	static const pair<string, string> fields[] = {
-	    {"YYYY", "%Y"}, {"IYYY", "%G"}, {"HH24", "%H"}, {"HH12", "%I"}, {"MONTH", "%B"}, {"MON", "%b"}, {"DDD", "%j"},
-	    {"DAY", "%A"},  {"DY", "%a"},   {"DD", "%d"},   {"MM", "%m"},   {"YY", "%y"},    {"HH", "%I"},  {"MI", "%M"},
-	    {"SS", "%S"},   {"AM", "%p"},   {"PM", "%p"},   {"IW", "%V"},   {"FF6", "%f"},   {"FF3", "%g"}, {"FF", "%f"}};
-	const auto upper = StringUtil::Upper(format);
-	string result;
-	bool quoted = false;
-	for (idx_t i = 0; i < format.size();) {
-		auto c = format[i];
-		if (c == '"') {
-			quoted = !quoted;
-			i++;
-			continue;
-		}
-		if (quoted || !StringUtil::CharacterIsAlpha(c)) {
-			if (c == '%')
-				result += '%';
-			result += c;
-			i++;
-			continue;
-		}
-		bool match = false;
-		for (const auto &field : fields) {
-			if (upper.compare(i, field.first.size(), field.first) != 0)
-				continue;
-			if (field.first == "FF" && i + 2 < format.size() && StringUtil::CharacterIsDigit(format[i + 2])) {
-				throw ParserException("Use FF3 or FF6 for fractional seconds");
-			}
-			if (output &&
-			    (field.first == "MON" || field.first == "MONTH" || field.first == "DAY" || field.first == "DY")) {
-				throw ParserException("Localized date names are not supported by Oracle TO_CHAR");
-			}
-			result += field.second;
-			i += field.first.size();
-			match = true;
-			break;
-		}
-		if (!match)
-			throw ParserException("Unsupported Oracle datetime format near '%s'", format.substr(i));
-	}
-	if (quoted)
-		throw ParserException("Unclosed quoted text in Oracle datetime format");
-	return result;
-}
-
 inline unique_ptr<ParsedExpression> DateCall(const string &name, vector<FunctionArgument> &args) {
-	if (args.empty() || args.size() > 2 || args[0].HasName() || (args.size() == 2 && args[1].HasName())) {
-		throw ParserException("Expected a datetime value and optional constant format in %s", name);
+	if (args.empty() || args.size() > 3) {
+		throw ParserException("Expected a value, optional format and optional NLS parameters in %s", name);
+	}
+	for (auto &arg : args) {
+		if (arg.HasName()) {
+			throw ParserException("Expected positional arguments in %s", name);
+		}
 	}
 	auto input = std::move(args[0].GetExpressionMutable());
-	unique_ptr<ParsedExpression> result;
 	if (args.size() == 1) {
 		if (name == "to_date") {
 			return DateSeconds(std::move(input));
 		}
-		result = make_uniq<CastExpression>(name == "to_char" ? LogicalType::VARCHAR : LogicalType::TIMESTAMP,
-		                                   std::move(input));
-	} else {
-		auto &fmt = args[1].GetExpression();
-		if (fmt.GetExpressionClass() != ExpressionClass::CONSTANT) {
-			throw ParserException("Oracle datetime format must be a constant string");
-		}
-		const auto &literal = fmt.Cast<ConstantExpression>().GetLiteral();
-		if (literal.IsNull())
-			return ConstantExpression::Null();
-		if (literal.kind != LiteralKind::STRING)
-			throw ParserException("Oracle datetime format must be a string");
-		vector<unique_ptr<ParsedExpression>> children;
-		children.push_back(std::move(input));
-		children.push_back(ConstantExpression::String(DateFormat(literal.text, name == "to_char")));
-		result =
-		    make_uniq<FunctionExpression>(Identifier(name == "to_char" ? "strftime" : "strptime"), std::move(children));
+		return make_uniq<CastExpression>(name == "to_char" ? LogicalType::VARCHAR : LogicalType::TIMESTAMP,
+		                                 std::move(input));
 	}
-	if (name == "to_date")
-		return DateSeconds(std::move(result));
-	return result;
+	string mask, nls;
+	for (idx_t i = 1; i < args.size(); i++) {
+		auto &arg = args[i].GetExpression();
+		if (arg.GetExpressionClass() != ExpressionClass::CONSTANT) {
+			throw ParserException("Oracle format and NLS parameters must be constant strings");
+		}
+		auto &literal = arg.Cast<ConstantExpression>().GetLiteral();
+		if (literal.IsNull()) {
+			return ConstantExpression::Null();
+		}
+		if (literal.kind != LiteralKind::STRING) {
+			throw ParserException("Oracle format and NLS parameters must be strings");
+		}
+		(i == 1 ? mask : nls) = literal.text;
+	}
+	auto plan = PlanFormat(name, mask, nls);
+	vector<unique_ptr<ParsedExpression>> children;
+	if (name == "to_date" || name == "to_timestamp") {
+		input = make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(input));
+	} else if (input->GetExpressionClass() == ExpressionClass::CONSTANT &&
+	           input->Cast<ConstantExpression>().GetLiteral().kind == LiteralKind::STRING &&
+	           strcmp(plan.function, "__ora_format_number") != 0) {
+		// Both argument orders of strftime accept a string literal as the format.
+		input = make_uniq<CastExpression>(LogicalType::TIMESTAMP, std::move(input));
+	}
+	children.push_back(std::move(input));
+	children.push_back(ConstantExpression::String(plan.mask));
+	if (!plan.native) {
+		children.push_back(ConstantExpression::String(nls.empty() ? "DEFAULT" : nls));
+	}
+	if (plan.needs_today) {
+		// Resolve at execution, including when the statement was prepared in a different month.
+		vector<unique_ptr<ParsedExpression>> empty;
+		children.push_back(make_uniq<FunctionExpression>(Identifier("current_localtimestamp"), std::move(empty)));
+	}
+	return make_uniq<FunctionExpression>(Identifier(plan.function), std::move(children));
 }
 
 } // namespace oracle_compat

@@ -329,6 +329,7 @@ void BuiltinFunctions::RegisterCollations() {
 #ifdef DUCKDB_ORACLE_COMPAT
 namespace oracle_compat {
 void RegisterDateTime(BuiltinFunctions &functions);
+void RegisterFormats(BuiltinFunctions &functions);
 void RegisterIntervals(BuiltinFunctions &functions);
 } // namespace oracle_compat
 #endif
@@ -353,6 +354,7 @@ void BuiltinFunctions::Initialize() {
 #ifdef DUCKDB_ORACLE_COMPAT
 	// The parser and binder can reference these before optional extensions are initialized.
 	oracle_compat::RegisterDateTime(*this);
+	oracle_compat::RegisterFormats(*this);
 	oracle_compat::RegisterIntervals(*this);
 #endif
 	RegisterExtensionOverloads();

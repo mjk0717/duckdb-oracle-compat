@@ -98,12 +98,35 @@ SELECT NUMTODSINTERVAL(1.5, 'HOUR'), TO_YMINTERVAL('P1Y2M');
 * The ANSI `DATE 'YYYY-MM-DD'` literal and `::DATE` use day storage. SQL `CAST(... AS DATE)`, `TO_DATE`, `SYSDATE` and time-bearing date results use `TIMESTAMP_S`. The compatibility build treats explicit DuckDB `TIMESTAMP_S` values the same way. Native `TIMESTAMP` retains microseconds.
 * Numeric offsets are days in both operand orders for addition and on the right for subtraction. TIMESTAMP plus a number yields a whole-second date. Two date operands give elapsed days, using DOUBLE when time is present. A difference involving TIMESTAMP yields an interval. A qualified difference `(a - b) DAY(p) TO SECOND(s)` rounds to the requested precision. `(a - b) YEAR(p) TO MONTH` compares calendar year and month fields.
 * `ADD_MONTHS` preserves month ends. Adding a year-month interval to an invalid target day raises an error. `LAST_DAY` and `NEXT_DAY` preserve time. `NEXT_DAY` accepts English weekdays and always moves forward. `MONTHS_BETWEEN` uses a 31-day fractional month unless day numbers match or both dates are month ends.
-* Calendar `TRUNC` and `ROUND` cover minutes, hours, days, weeks, months, quarters, years and centuries. Use `IW` for Monday weeks. `D` uses Sunday. The calendar is proleptic Gregorian. Date-only functions on instants use the session zone. TIMESTAMPTZ plus an interval works in UTC. The server clock, NLS settings, region identifiers and `WITH LOCAL TIME ZONE` storage are not emulated.
-* `TO_DATE`, two-argument `TO_TIMESTAMP` and datetime `TO_CHAR` translate constant format masks to DuckDB's compiled formats. Common elements include `YYYY`, `MM`, `DD`, `HH24`, `MI`, `SS`, `FF3`, `FF6` and double-quoted literals. Default parsing follows DuckDB ISO conventions. Numeric masks, dynamic masks, `RR` and localized output names are outside this subset.
+* Calendar `TRUNC` and `ROUND` cover minutes, hours, days, weeks, months, quarters, years and centuries. Use `IW` for Monday weeks. `D` uses Sunday. The calendar is proleptic Gregorian. Date-only functions on instants use the session zone. TIMESTAMPTZ plus an interval works in UTC. The server clock, session-wide NLS settings, region identifiers and `WITH LOCAL TIME ZONE` storage are not emulated.
+* See [format models](#format-models) for `TO_DATE`, `TO_CHAR` and `TRUNC`. Two-argument `TO_TIMESTAMP` continues to use the subset translatable to DuckDB's compiled `strptime` formats.
 * SQL interval literals support YEAR through MONTH and DAY through SECOND, including subranges. Leading precision defaults to 2 and accepts up to 9. Fractional precision defaults to 6 and cannot exceed 6. The month count must fit a signed 32-bit integer. `NUMTOYMINTERVAL`, `NUMTODSINTERVAL`, `TO_YMINTERVAL` and `TO_DSINTERVAL` accept their respective numeric or SQL/ISO text inputs. The numeric conversions use native integer paths or DOUBLE.
 * Both interval families share DuckDB's `INTERVAL` storage. Literal and qualified difference precisions are checked. Column declarations do not enforce the family or precision on subsequent writes. Nonzero month and day-time fields cannot be combined in Oracle interval addition or subtraction. Zero intervals have no family tag. Native interval comparisons, display, date-only integer arithmetic and DuckDB-specific interval syntax retain DuckDB behavior.
 
 See Oracle's [datetime arithmetic matrix](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Data-Types.html), [interval literals](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Literals.html), [interval expressions](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Interval-Expressions.html), [ADD_MONTHS](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ADD_MONTHS.html) and [MONTHS_BETWEEN](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/MONTHS_BETWEEN.html).
+
+## Format models
+
+The format and optional NLS argument to `TO_CHAR` and `TO_DATE` must be string literals. The build compiles each constant model before processing rows. Without a model, date input and text output follow DuckDB conventions. A double-quoted part of a datetime model represents literal text. Case controls English month and weekday names.
+
+```sql
+SELECT TO_CHAR(TO_DATE('20240229', 'YYYYMMDD'), 'YYYY"년" MM"월" DD"일"');
+-- 2024년 02월 29일
+SELECT TO_CHAR(DATE '2024-02-29', 'DAY', 'NLS_DATE_LANGUAGE=KOREAN');
+-- 목요일
+SELECT TO_CHAR(-1234.567, 'FM9G990D00MI', 'NLS_NUMERIC_CHARACTERS='',.''');
+-- 1.234,57-
+SELECT TRUNC(TO_DATE('2021-01-01', 'FXYYYY-MM-DD'), 'IW'), TRUNC('-123.45', 1);
+-- 2020-12-28 00:00:00, -123.4
+```
+
+* Calendar models include `YYYY`, `YYY`, `YY`, `Y`, `RRRR`, `RR`, `MM`, `MON`, `MONTH`, `RM`, `DD`, `DDD`, `D`, `DY`, `DAY`, `J`, `HH24`, `HH12`, `HH`, `MI`, `SS`, `SSSSS`, `AM` and `PM`. Use `NLS_DATE_LANGUAGE` for American English (default), English or Korean. Sunday is day 1. The Julian day conversion uses DuckDB's proleptic Gregorian calendar.
+* For input, `YY` uses the current century. `RR` and two-digit `RRRR` use Oracle's half-century rule. The default year and month come from the transaction's local timestamp, which requires ICU. The default day is 1. The default time is midnight. `FX` requires exact punctuation, whitespace and numeric widths. `FXFM` permits omitted leading zeros. Without `FX`, common separators can vary, punctuation can be omitted between full-width numbers, and trailing time fields can be omitted. Invalid calendar dates raise an error.
+* Output also supports `Q`, `W`, `WW`, `IW`, `IYYY`, `IYY`, `IY`, `I`, `CC`, `SCC`, ordinal `TH` and fractional seconds `FF1` through `FF9`. `FF` defaults to six digits. Precision beyond the stored digits produces zeros. `FM` toggles padding. Use a timestamp to retain subsecond data.
+* Fixed-point number models support `9`, `0`, `.`, `,`, `D`, `G`, `$`, `L` (default dollar), `B`, `S`, `MI`, `PR` and leading `FM`. The default decimal and group characters are `.,`. One `NLS_NUMERIC_CHARACTERS` assignment can override them for `D` and `G`. The formatter rounds at the displayed scale and fills overflow with `#`. Fixed-width decimals up to 38 digits keep their exact digits.
+* Calendar `TRUNC` takes one unit. Valid groups are `CC/SCC`, `SYYYY/YYYY/YEAR/SYEAR/YYY/YY/Y`, `IYYY/IYY/IY/I`, `Q`, `MONTH/MON/MM/RM`, `WW`, `IW`, `W`, `DDD/DD/J`, `DAY/DY/D`, `HH/HH12/HH24` and `MI`. An ISO text literal with an alphabetic unit selects calendar truncation. A numeric literal, including numeric text, uses numeric truncation.
+
+This is a subset of Oracle's [format models](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Format-Models.html) and [calendar truncation rules](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ROUND-and-TRUNC-Date-Functions.html). Session-wide NLS configuration, historical calendar cutovers, time-zone names and offsets, spelled numbers, scientific and hexadecimal number models, and per-row conversion masks are outside the supported subset.
 
 ## Empty strings and type conversion
 

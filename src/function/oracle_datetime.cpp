@@ -31,6 +31,14 @@ int64_t Seconds(timestamp_t value) {
 	return FloorDiv(value.value, SECOND);
 }
 
+int64_t Seconds(timestamp_ns_t value) {
+	// The nanosecond infinity sentinel would otherwise look like a finite date in 2262.
+	if (!value.IsFinite()) {
+		throw OutOfRangeException("Infinite Oracle DATE");
+	}
+	return FloorDiv(value.value, timestamp_ns_t::PRECISION);
+}
+
 int64_t Seconds(timestamp_tz_t value) {
 	return FloorDiv(value.value, SECOND);
 }
@@ -239,7 +247,8 @@ Unit CalendarUnit(string_t value) {
 	throw InvalidInputException("Unsupported Oracle calendar format '%s'", f);
 }
 
-timestamp_sec_t CalendarBoundary(timestamp_t value, Unit unit, bool round) {
+template <class T>
+timestamp_sec_t CalendarBoundary(T value, Unit unit, bool round) {
 	const auto seconds = CheckedDate(Seconds(value)).value;
 	if (unit == Unit::DAY_UNIT || unit == Unit::HOUR || unit == Unit::MINUTE) {
 		const auto size = unit == Unit::DAY_UNIT ? DAY : (unit == Unit::HOUR ? 3600 : 60);
@@ -288,19 +297,19 @@ timestamp_sec_t CalendarBoundary(timestamp_t value, Unit unit, bool round) {
 	return CheckedDate(Seconds(Date::FromDate(y, m, 1)));
 }
 
-template <bool ROUND>
+template <bool ROUND, class T = timestamp_t>
 void Calendar(DataChunk &args, ExpressionState &, Vector &result) {
 	if (args.ColumnCount() == 1 ||
 	    (args.data[1].GetVectorType() == VectorType::CONSTANT_VECTOR && !ConstantVector::IsNull(args.data[1]))) {
 		auto unit =
 		    args.ColumnCount() == 1 ? Unit::DAY_UNIT : CalendarUnit(args.data[1].Values<string_t>()[0].GetValue());
-		UnaryExecutor::Execute<timestamp_t, timestamp_sec_t>(
-		    args.data[0], result, [&](timestamp_t value) { return CalendarBoundary(value, unit, ROUND); });
+		UnaryExecutor::Execute<T, timestamp_sec_t>(args.data[0], result,
+		                                           [&](T value) { return CalendarBoundary(value, unit, ROUND); });
 		return;
 	}
-	BinaryExecutor::Execute<timestamp_t, string_t, timestamp_sec_t>(
+	BinaryExecutor::Execute<T, string_t, timestamp_sec_t>(
 	    args.data[0], args.data[1], result,
-	    [](timestamp_t value, string_t fmt) { return CalendarBoundary(value, CalendarUnit(fmt), ROUND); });
+	    [](T value, string_t fmt) { return CalendarBoundary(value, CalendarUnit(fmt), ROUND); });
 }
 
 int32_t Weekday(string_t value) {
@@ -413,6 +422,11 @@ void RegisterDateTime(BuiltinFunctions &loader) {
 	    DateDifference<date_t, timestamp_sec_t>);
 	Register(loader, std::move(diff));
 
+	ScalarFunctionSet ns_trunc(Identifier("__ora_trunc_ns"));
+	Add(ns_trunc, {LogicalType::TIMESTAMP_NS}, LogicalType::TIMESTAMP_S, Calendar<false, timestamp_ns_t>);
+	Add(ns_trunc, {LogicalType::TIMESTAMP_NS, LogicalType::VARCHAR}, LogicalType::TIMESTAMP_S,
+	    Calendar<false, timestamp_ns_t>);
+	Register(loader, std::move(ns_trunc));
 	for (bool round : {false, true}) {
 		ScalarFunctionSet funcs(Identifier(round ? "__ora_round" : "__ora_trunc"));
 		auto fn = round ? Calendar<true> : Calendar<false>;
