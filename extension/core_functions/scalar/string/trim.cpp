@@ -61,20 +61,24 @@ static void UnaryTrimFunction(DataChunk &args, ExpressionState &state, Vector &r
 #ifdef DUCKDB_ORACLE_COMPAT
 	auto &heap = StringVector::GetStringHeap(result);
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, [&](string_t input) -> optional<string_t> {
-		const auto size = input.GetSize();
-		if (!size) {
+		// The default Oracle trim character is an ordinary space. Looking only at
+		// the boundaries avoids decoding the interior of a multibyte string.
+		const auto data = input.GetData();
+		idx_t begin = 0, end = input.GetSize();
+		if (LTRIM) {
+			while (begin < end && data[begin] == ' ') {
+				begin++;
+			}
+		}
+		if (RTRIM) {
+			while (end > begin && data[end - 1] == ' ') {
+				end--;
+			}
+		}
+		if (begin == end) {
 			return {};
 		}
-		// Space is the only ASCII code point in the Unicode space separator category.
-		// Non-ASCII boundaries still go through the UTF-8 decoder.
-		const auto bytes = const_uchar_ptr_cast(input.GetData());
-		auto unchanged = [](unsigned char c) {
-			return c < 128 && c != ' ';
-		};
-		if ((!LTRIM || unchanged(bytes[0])) && (!RTRIM || unchanged(bytes[size - 1]))) {
-			return heap.AddString(input);
-		}
-		return TextResult(TrimOperator<LTRIM, RTRIM>::template Operation<string_t, string_t>(input, heap));
+		return heap.AddString(data + begin, end - begin);
 	});
 #else
 	UnaryExecutor::ExecuteString<string_t, string_t, TrimOperator<LTRIM, RTRIM>>(args.data[0], result);

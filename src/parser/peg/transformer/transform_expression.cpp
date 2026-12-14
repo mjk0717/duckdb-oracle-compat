@@ -2906,6 +2906,11 @@ TrimArguments PEGTransformerFactory::TransformTrimArguments(PEGTransformer &tran
 	result.trim_direction = trim_direction;
 	result.expressions = std::move(expression);
 	if (trim_source && *trim_source) {
+#ifdef DUCKDB_ORACLE_COMPAT
+		// TRIM(... FROM ...) accepts one character. The standalone LTRIM and RTRIM
+		// functions continue to accept a set of characters.
+		result.trim_direction = "__ora_" + (trim_direction ? *trim_direction : string("trim"));
+#endif
 		result.expressions.push_back(std::move(*trim_source));
 	}
 	return result;

@@ -7,6 +7,7 @@
 #include "duckdb/common/pair.hpp"
 
 #include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/common/optional.hpp"
 
 namespace duckdb {
 
@@ -122,13 +123,24 @@ static void PadFunction(DataChunk &args, ExpressionState &state, Vector &result)
 	auto &heap = StringVector::GetStringHeap(result);
 	TernaryExecutor::Execute<string_t, int32_t, string_t, string_t>(
 	    str_vector, len_vector, pad_vector, result, [&](string_t str, int32_t len, string_t pad) {
+#ifdef DUCKDB_ORACLE_COMPAT
+		    // Reject nonpositive lengths before counting characters or allocating a result.
+		    if (len <= 0 || !str.GetSize() || !pad.GetSize()) {
+			    return optional<string_t>();
+		    }
+		    return optional<string_t>(heap.AddString(OP::Operation(str, len, pad, buffer)));
+#else
 		    len = MaxValue<int32_t>(len, 0);
 		    return heap.AddString(OP::Operation(str, len, pad, buffer));
+#endif
 	    });
 }
 
 ScalarFunction LpadFun::GetFunction() {
 	ScalarFunction func({}, LogicalType::VARCHAR, PadFunction<LeftPadOperator>);
+#ifdef DUCKDB_ORACLE_COMPAT
+	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	func.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("count", LogicalType::INTEGER)
@@ -139,6 +151,9 @@ ScalarFunction LpadFun::GetFunction() {
 
 ScalarFunction RpadFun::GetFunction() {
 	ScalarFunction func({}, LogicalType::VARCHAR, PadFunction<RightPadOperator>);
+#ifdef DUCKDB_ORACLE_COMPAT
+	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	func.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("count", LogicalType::INTEGER)

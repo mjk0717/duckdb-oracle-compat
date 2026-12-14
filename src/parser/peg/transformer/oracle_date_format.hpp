@@ -83,8 +83,12 @@ inline unique_ptr<ParsedExpression> DateCall(string name, vector<FunctionArgumen
 		if (name == "to_date") {
 			return DateSeconds(std::move(input), attempt);
 		}
-		return make_uniq<CastExpression>(name == "to_char" ? LogicalType::VARCHAR : LogicalType::TIMESTAMP,
-		                                 std::move(input), attempt);
+		if (name == "to_char") {
+			vector<unique_ptr<ParsedExpression>> children;
+			children.push_back(std::move(input));
+			return make_uniq<FunctionExpression>(Identifier("__ora_text"), std::move(children));
+		}
+		return make_uniq<CastExpression>(LogicalType::TIMESTAMP, std::move(input), attempt);
 	}
 	string mask, nls;
 	for (idx_t i = 1; i < args.size(); i++) {

@@ -2,18 +2,18 @@
 
 This opt-in build lets the local DuckDB engine execute a subset of Oracle SQL. It requires no Oracle server or client. A normal DuckDB build does not register these names.
 
-See the [v1.0.2 compatibility review](COMPATIBILITY-v1.0.2.md) for changes to NULL ordering, substring boundaries, numeric conversions, JSON, sequences and partition guards. The review lists deferred work and the expected execution costs.
+See the [v1.0.4 compatibility review](COMPATIBILITY-v1.0.4.md) for padding, significant decimal digits, numeric text arguments, trimming and performance-sensitive cases. The [v1.0.2 review](COMPATIBILITY-v1.0.2.md) covers earlier changes and other known limits.
 
 ## Windows x64 JDBC driver
 
-Download [the v1.0.2 JAR](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.2/duckdb-oracle-compat-jdbc-v1.0.2-windows-x64.jar) and its [SHA-256 checksum](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.2/duckdb-oracle-compat-jdbc-v1.0.2-windows-x64.jar.sha256). The JAR includes the native Windows x64 engine.
+Download [the v1.0.4 JAR](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.4/duckdb-oracle-compat-jdbc-v1.0.4-windows-x64.jar) and its [SHA-256 checksum](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.4/duckdb-oracle-compat-jdbc-v1.0.4-windows-x64.jar.sha256). The JAR includes the native Windows x64 engine.
 
 In DBeaver, create a separate driver with this JAR as its only library. Set the driver class to `org.duckdb.DuckDBDriver`. Use `jdbc:duckdb:` for an in-memory database or `jdbc:duckdb:D:/data/example.duckdb` for a file. When upgrading, replace the previous JAR and restart DBeaver to reload the native library.
 
-The following query returns `a`, `123.457` and `a#b#` in v1.0.2.
+The following query returns `007`, `700`, SQL NULL and `123.457` in v1.0.4.
 
 ```sql
-SELECT 'a'::VARCHAR2, '123.4567'::NUMBER, REGEXP_REPLACE('a1b2', '[0-9]', '#') FROM dual;
+SELECT LPAD(7,3,'0'), RPAD(7,3,'0'), LPAD('7',0), '123.4567'::NUMBER FROM dual;
 ```
 
 ## Build and run
@@ -238,7 +238,7 @@ SELECT 1 UNION ALL SELECT '';  -- 1 and NULL
 SELECT CAST(1 AS VARCHAR2(10)) UNION ALL SELECT '2';  -- both strings
 ```
 
-* SQL character literals and empty text parameters become NULL. A space remains a character. `TRIM`, `LTRIM`, `RTRIM`, `SUBSTR` and `REPLACE` emit NULL for a zero-length result. A NULL replacement deletes the matched text. A NULL search string leaves the input unchanged. Empty configuration settings still work.
+* SQL character literals and empty text parameters become NULL. A space remains a character. `TRIM`, `LTRIM`, `RTRIM`, `SUBSTR`, `LPAD`, `RPAD`, `TRANSLATE` and `REPLACE` emit NULL for a zero-length result. A NULL replacement deletes the matched text. A NULL search string leaves the input unchanged. Empty configuration settings still work.
 * Character `||` and binary `CONCAT` keep the non-null operand. Two NULLs give NULL. Non-character scalar values use DuckDB's text representation. Date formats, decimal padding and locale-specific Oracle NLS settings are outside this subset.
 * With DuckDB's aggregate syntax, `LISTAGG(s ORDER BY i)` concatenates values without a delimiter. The aliases `string_agg` and `group_concat` keep their default comma. For all three names, an explicit NULL or empty delimiter contributes no characters.
 * Positional `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` and `MINUS` reject mixing text, numeric and temporal groups in the same position. Numeric widening uses native DuckDB types. Bare NULL adopts its peer's type. An explicit `CAST(NULL AS VARCHAR)` is still a character expression. Use explicit conversions when combining groups.

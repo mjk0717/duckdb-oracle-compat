@@ -1,5 +1,6 @@
 #include "oracle_format.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 
 #include <charconv>
 #include <cmath>
@@ -410,6 +411,65 @@ unique_ptr<FunctionData> BindNumber(BindScalarFunctionInput &input) {
 	return NumberData::Bind(input);
 }
 
+// Render a scaled decimal once in a bounded buffer. An explicit VARCHAR cast keeps its stored scale.
+template <class T>
+void PlainDecimalText(DataChunk &args, ExpressionState &, Vector &result) {
+	const auto &type = args.data[0].GetType();
+	const auto width = DecimalType::GetWidth(type);
+	const auto scale = DecimalType::GetScale(type);
+	auto &heap = StringVector::GetStringHeap(result);
+	UnaryExecutor::Execute<T, string_t>(args.data[0], result, [&](T value) {
+		if (value == 0) {
+			return string_t("0");
+		}
+		char buffer[Decimal::MAX_WIDTH_INT128 + 3];
+		auto length = DecimalToString::DecimalLength(value, width, scale);
+		DecimalToString::FormatDecimal(value, width, scale, buffer, length);
+		auto begin = buffer;
+		auto end = buffer + length;
+		while (end[-1] == '0') {
+			end--;
+		}
+		if (end[-1] == '.') {
+			end--;
+		}
+		// The default number representation omits the zero before the radix point.
+		if (buffer[0] == '0' && buffer[1] == '.') {
+			begin++;
+		} else if (buffer[0] == '-' && buffer[1] == '0' && buffer[2] == '.') {
+			*++begin = '-';
+		}
+		return heap.AddString(begin, end - begin);
+	});
+}
+
+unique_ptr<Expression> BindPlainText(FunctionBindExpressionInput &input) {
+	auto &child = input.children[0];
+	auto &type = child->GetReturnType();
+	if (type.id() != LogicalTypeId::DECIMAL || DecimalType::GetScale(type) == 0 ||
+	    DecimalType::GetWidth(type) > Decimal::MAX_WIDTH_INT128) {
+		return BoundCastExpression::AddCastToType(input.context, std::move(child), LogicalType::VARCHAR);
+	}
+	auto &fn = input.bound_function;
+	switch (type.InternalType()) {
+	case PhysicalType::INT16:
+		fn.SetFunctionCallback(PlainDecimalText<int16_t>);
+		break;
+	case PhysicalType::INT32:
+		fn.SetFunctionCallback(PlainDecimalText<int32_t>);
+		break;
+	case PhysicalType::INT64:
+		fn.SetFunctionCallback(PlainDecimalText<int64_t>);
+		break;
+	case PhysicalType::INT128:
+		fn.SetFunctionCallback(PlainDecimalText<hugeint_t>);
+		break;
+	default:
+		throw BinderException("Unsupported Oracle decimal type %s", type.ToString());
+	}
+	return nullptr;
+}
+
 // Pass numeric values through. String columns use the project's bare NUMBER type.
 void ResolvePlainNumber(ResolveScalarFunctionTypesInput &input) {
 	auto &fn = input.GetBoundFunction();
@@ -536,6 +596,10 @@ void ParseNumbers(DataChunk &args, ExpressionState &state, Vector &result) {
 } // namespace
 
 void RegisterNumberFormat(BuiltinFunctions &loader) {
+	ScalarFunction text(Identifier("__ora_text"), {LogicalType::ANY}, LogicalType::VARCHAR, nullptr);
+	text.SetBindExpressionCallback(BindPlainText);
+	text.SetFallible();
+	loader.AddFunction(std::move(text));
 	ScalarFunction fn(Identifier("__ora_format_number"),
 	                  vector<LogicalType> {LogicalType::ANY, LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                  LogicalType::VARCHAR, PrintNumber<int32_t>, BindNumber);

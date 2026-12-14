@@ -1,0 +1,203 @@
+# name: extension/oracle_compat/test/sql/oracle_v104.test
+# description: Oracle text arguments, scalar conversion boundaries and empty string results
+# group: [oracle_compat]
+
+require oracle_compat
+
+query TTTT
+SELECT LPAD(7,3,'0'), RPAD(7,3,'0'), '['||LPAD(7,3)||']', '['||RPAD(7,3)||']' FROM dual;
+----
+007	700	[  7]	[7  ]
+
+query TTTT
+SELECT LPAD('7',0), RPAD('7',0), LPAD(7,-1,0), RPAD(7,-100,0);
+----
+NULL	NULL	NULL	NULL
+
+query TTTT
+SELECT LPAD(NULL,2), RPAD('',4,'x'), LPAD('12',NULL,'x'), RPAD('123',1,'');
+----
+NULL	NULL	NULL	NULL
+
+query TTTT
+SELECT LPAD(12345,3,0), RPAD(12345,3,0), LPAD(-7,4,0), RPAD(7,4,12);
+----
+123	123	00-7	7121
+
+query TTTT
+SELECT LPAD(7::NUMBER,3,0), RPAD(7.00,3,0), LPAD(TO_NUMBER('7.00','9.99'),3,0), RPAD(12.340::NUMBER,6,0);
+----
+007	700	007	12.340
+
+query TTTT
+SELECT LPAD('a',3::BIGINT,'x'), RPAD('a','3','x'), LPAD('a',3.9,'0'), RPAD('a',0.9,'0');
+----
+xxa	axx	00a	NULL
+
+query TTTT
+SELECT LPAD('한',4,'가나'), RPAD('한',4,'가나'), LPAD('a😀b',2,'x'), RPAD('a😀b',2,'x');
+----
+가나가한	한가나가	a😀	a😀
+
+query TT
+SELECT LPAD(v,n,z), RPAD(v,n,z)
+FROM (VALUES (7,'3',0), (42,'4',0), (10,'0',0), (17,NULL,0), (7,'5',NULL), (NULL,'1',0)) t(v,n,z);
+----
+007	700
+0042	4200
+NULL	NULL
+NULL	NULL
+NULL	NULL
+NULL	NULL
+
+# Exercise the flat vector and optimizer paths across multiple chunks.
+statement ok
+CREATE TABLE pad_values AS SELECT i, (i % 4 - 1)::BIGINT AS n, (i % 10)::NUMBER AS v FROM range(8192) t(i);
+
+query IIII
+SELECT count(LPAD(v,n,0)), count(RPAD(v,n,0)), count(LPAD(v,0)), count(RPAD(v,-1)) FROM pad_values;
+----
+4096	4096	0	0
+
+query II
+SELECT count(*) FILTER (WHERE LPAD(v,n,'0') IS NOT NULL), count(*) FILTER (WHERE RPAD(v,n,'0') IS NULL)
+FROM pad_values WHERE i%2=0;
+----
+2048	2048
+
+statement ok
+PREPARE pad_stmt AS SELECT LPAD($1,$2,$3), RPAD($1,$2,$3);
+
+query TT
+EXECUTE pad_stmt(7,3,0);
+----
+007	700
+
+query TT
+EXECUTE pad_stmt('xy',4,'ab');
+----
+abxy	xyab
+
+query TT
+EXECUTE pad_stmt(8,0,0);
+----
+NULL	NULL
+
+query TTTT
+SELECT TO_CHAR(7::NUMBER), TO_NCHAR(-12.3400), TO_CHAR(0.000::NUMBER), TO_CHAR(0.0500);
+----
+7	-12.34	0	.05
+
+query TTTT
+SELECT TO_CHAR(-0.100::DECIMAL(3,3)), TO_CHAR(-0.3::DECIMAL(9,5)), TO_CHAR(123.4::DECIMAL(18,6)),
+       TO_CHAR(1234567890123456789012.3400::DECIMAL(30,4));
+----
+-.1	-.3	123.4	1234567890123456789012.34
+
+query TTTT
+SELECT TO_CHAR(123.45::NUMBER,'FM9990.000'), (7::NUMBER)::VARCHAR2, TYPEOF(7::NUMBER), TO_CHAR(NULL);
+----
+123.450	7.000	DECIMAL(18,3)	NULL
+
+query IIII
+SELECT LENGTH(123), LENGTHB(-12.300::NUMBER), LENGTH4(7::NUMBER), LENGTH([1,2,3]);
+----
+3	5	1	3
+
+query TTTT
+SELECT UPPER(7), LOWER(-12), INITCAP(123), ASCIISTR(7.00);
+----
+7	-12	123	7
+
+query ITTT
+SELECT ASCII(123), UNISTR(123), NLS_LOWER(123.00), NLS_UPPER(123.00);
+----
+49	123	123	123
+
+query TTTT
+SELECT SUBSTR(123.00::NUMBER,1,6), SUBSTRB(12345,2,3), SUBSTR('abcdef',2.9,2.9), SUBSTR('abcdef',-2.8,1.9);
+----
+123	234	bc	e
+
+query IIII
+SELECT INSTR(12345,3), INSTR(12121,1,-1,2), INSTRB(12345,3), INSTR(12345,3,'1','1');
+----
+3	3	3	3
+
+query TTTT
+SELECT REPLACE(121,1,2), REPLACE(121,1), TRANSLATE(121,1,2), TRANSLATE('aaa','xa','x');
+----
+222	2	222	NULL
+
+query TTTT
+SELECT TRANSLATE('123','0123','0'), TRANSLATE('abc','ab','1'), TRANSLATE('abc','abc',''), REPLACE(7,7,'');
+----
+NULL	1c	NULL	NULL
+
+query I
+SELECT count(TRANSLATE(s,'xa','x')) FROM (VALUES ('aaa'),('x'),(NULL),('a')) t(s);
+----
+1
+
+query TTTT
+SELECT TRIM(123), LTRIM(1020,1), RTRIM(1200,0), TRIM(TRAILING 0 FROM 1200);
+----
+123	020	12	12
+
+query TTTT
+SELECT TRIM('가' FROM '가한가'), TRIM(LEADING '😀' FROM '😀x😀'), TRIM(BOTH 'x' FROM 'xxx'), TRIM('  한  ');
+----
+한	x😀	NULL	한
+
+query IIII
+SELECT LENGTH(TRIM(CHR(12288))), LENGTH(LTRIM(CHR(160))), LENGTH(RTRIM(CHR(9))), LENGTH(TRIM(' '));
+----
+1	1	1	NULL
+
+statement error
+SELECT TRIM(BOTH 'xy' FROM 'xyabcxy');
+----
+requires one trim character
+
+query TT
+SELECT LTRIM('xyabc','xy'), RTRIM('abcxy','xy');
+----
+abc	abc
+
+query TTTT
+SELECT GREATEST('2',10), LEAST('2',10), GREATEST(1,'1.4')::VARCHAR, LEAST(2,'1.7')::VARCHAR;
+----
+2	10	1.4	1.7
+
+query IITI
+SELECT REGEXP_COUNT(123.00::NUMBER,'0'), REGEXP_LIKE(7::NUMBER,'^7$')::INTEGER,
+       REGEXP_REPLACE(7::NUMBER,'7',8.00), REGEXP_INSTR(100.00::NUMBER,'0',1,2);
+----
+0	1	8	3
+
+query TII
+SELECT REGEXP_SUBSTR(42::NUMBER,'[0-9]+'), OCTET_LENGTH(SYS_GUID()), LENGTH(RAWTOHEX(SYS_GUID()));
+----
+42	16	32
+
+query I
+SELECT COUNT(DISTINCT SYS_GUID()) FROM range(1000);
+----
+1000
+
+# Keep unrelated and explicitly qualified calls on native overload resolution.
+statement error
+SELECT main.lpad(7,3,'0');
+----
+No function matches
+
+statement ok
+CREATE SCHEMA local_text;
+
+statement ok
+CREATE MACRO local_text.lpad(a,b,c) AS a + b + c;
+
+query I
+SELECT local_text.lpad(7,3,0);
+----
+10

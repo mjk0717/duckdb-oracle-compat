@@ -96,8 +96,8 @@ SELECT TRIM(' '), LTRIM(' '), RTRIM(' '), TRIM('xx','x'), SUBSTR('abc',4), SUBST
 NULL	NULL	NULL	NULL	NULL	NULL
 
 query TTTTT
-SELECT TRIM(chr(12288)||'abc'||chr(12288)), TRIM(chr(12288)), TRIM('long text without padding'),
-       LTRIM('trim ')='trim ', RTRIM(' trim')=' trim';
+SELECT TRIM(chr(12288) FROM chr(12288)||'abc'||chr(12288)), TRIM(chr(12288) FROM chr(12288)),
+       TRIM('long text without padding'), LTRIM('trim ')='trim ', RTRIM(' trim')=' trim';
 ----
 abc	NULL	long text without padding	true	true
 

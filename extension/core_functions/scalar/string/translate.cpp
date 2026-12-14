@@ -3,6 +3,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
+#include "duckdb/function/scalar/text_result.hpp"
 #include "utf8proc.hpp"
 #include "utf8proc_wrapper.hpp"
 
@@ -89,12 +90,16 @@ static void TranslateFunction(DataChunk &args, ExpressionState &state, Vector &r
 	TernaryExecutor::Execute<string_t, string_t, string_t, string_t>(
 	    haystack_vector, needle_vector, thread_vector, result,
 	    [&](string_t input_string, string_t needle_string, string_t thread_string) {
-		    return heap.AddString(TranslateScalarFunction(input_string, needle_string, thread_string, buffer));
+		    return TextResult(
+		        heap.AddString(TranslateScalarFunction(input_string, needle_string, thread_string, buffer)));
 	    });
 }
 
 ScalarFunction TranslateFun::GetFunction() {
 	ScalarFunction fun({}, LogicalType::VARCHAR, TranslateFunction);
+#ifdef DUCKDB_ORACLE_COMPAT
+	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+#endif
 	fun.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("from", LogicalType::VARCHAR)

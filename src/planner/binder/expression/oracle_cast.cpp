@@ -3,6 +3,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/parser/literal.hpp"
 #include "duckdb/parser/oracle_interval.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -183,6 +184,94 @@ void Arithmetic(const Identifier &name, vector<unique_ptr<Expression>> &args) {
 	}
 }
 
+static void BindUnary(ClientContext &context, unique_ptr<Expression> &arg, const char *name) {
+	vector<unique_ptr<Expression>> children;
+	children.push_back(std::move(arg));
+	FunctionBinder binder(context);
+	arg = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(name), std::move(children));
+}
+
+static void TextArgument(ClientContext &context, unique_ptr<Expression> &arg) {
+	const auto &type = arg->GetReturnType();
+	if (type.id() == LogicalTypeId::DECIMAL && DecimalType::GetScale(type)) {
+		BindUnary(context, arg, "__ora_text");
+	} else if (type.IsNumeric() || type.IsTemporal()) {
+		arg = BoundCastExpression::AddCastToType(context, std::move(arg), LogicalType::VARCHAR);
+	}
+}
+
+static void PositionArgument(ClientContext &context, unique_ptr<Expression> &arg, const LogicalType &target) {
+	if (arg->GetReturnType().id() == LogicalTypeId::VARCHAR) {
+		NumericLiteral(arg);
+	}
+	const auto &type = arg->GetReturnType();
+	if (type == target || (!type.IsNumeric() && type.id() != LogicalTypeId::VARCHAR)) {
+		return;
+	}
+	// Integer casts round fractional inputs in DuckDB. Oracle's string positions truncate toward zero.
+	if (type.IsFloating() || (type.id() == LogicalTypeId::DECIMAL && DecimalType::GetScale(type))) {
+		BindUnary(context, arg, "trunc");
+	}
+	arg = BoundCastExpression::AddCastToType(context, std::move(arg), target);
+}
+
+// Coerce only positional arguments in the specified text functions. Other overloads, including
+// LENGTH(list), retain their input types. A VARCHAR source needs no extra expression.
+void TextArguments(ClientContext &context, const Identifier &name, vector<unique_ptr<Expression>> &args) {
+	const auto n = args.size();
+	if (n > 1 && (name == "greatest" || name == "least")) {
+		// Constant arguments can follow the first argument's comparison domain without
+		// introducing per-row parsing or converting an entire column to text.
+		for (auto &arg : args) {
+			if (arg->GetReturnType().IsNumeric() && !arg->IsFoldable()) {
+				return;
+			}
+		}
+		const auto &first = args.front()->GetReturnType();
+		if (first.id() == LogicalTypeId::VARCHAR) {
+			for (idx_t i = 1; i < n; i++) {
+				if (args[i]->GetReturnType().IsNumeric()) {
+					TextArgument(context, args[i]);
+				}
+			}
+		} else if (first.IsNumeric()) {
+			for (idx_t i = 1; i < n; i++) {
+				NumericLiteral(args[i]);
+			}
+		}
+		return;
+	}
+	if (n == 3 && (name == "lpad" || name == "rpad")) {
+		TextArgument(context, args[0]);
+		PositionArgument(context, args[1], LogicalType::INTEGER);
+		TextArgument(context, args[2]);
+		return;
+	}
+	if ((n == 2 || n == 3) && (name == "substr" || name == "__ora_substrb")) {
+		TextArgument(context, args[0]);
+		for (idx_t i = 1; i < n; i++) {
+			PositionArgument(context, args[i], LogicalType::BIGINT);
+		}
+		return;
+	}
+	if (n == 4 && (name == "__ora_instr" || name == "__ora_instrb")) {
+		TextArgument(context, args[0]);
+		TextArgument(context, args[1]);
+		PositionArgument(context, args[2], LogicalType::BIGINT);
+		PositionArgument(context, args[3], LogicalType::BIGINT);
+		return;
+	}
+	if ((n == 1 && (name == "length" || name == "strlen" || name == "upper" || name == "lower" || name == "initcap" ||
+	                name == "ascii" || name == "asciistr" || name == "unistr")) ||
+	    (n <= 2 && (name == "trim" || name == "ltrim" || name == "rtrim" || name == "__ora_trim" ||
+	                name == "__ora_ltrim" || name == "__ora_rtrim")) ||
+	    (n == 2 && name == "instr") || (n == 3 && (name == "replace" || name == "translate"))) {
+		for (auto &arg : args) {
+			TextArgument(context, arg);
+		}
+	}
+}
+
 // Oracle uses a numeric position where the four-argument DuckDB overload takes constant text options.
 // Keep the native overload for option strings, including foldable expressions such as 'g' || 'i'.
 const char *RegexpFunction(ClientContext &context, const Identifier &name, vector<unique_ptr<Expression>> &args) {
@@ -210,7 +299,7 @@ const char *RegexpFunction(ClientContext &context, const Identifier &name, vecto
 		const bool text = i < 2 || (replace && i == 2) || i == flags;
 		const auto &type = args[i]->GetReturnType();
 		if (text && type.IsNumeric()) {
-			args[i] = BoundCastExpression::AddCastToType(context, std::move(args[i]), LogicalType::VARCHAR);
+			TextArgument(context, args[i]);
 		} else if (!text && type.id() == LogicalTypeId::VARCHAR) {
 			args[i] = BoundCastExpression::AddCastToType(context, std::move(args[i]), LogicalType::DOUBLE);
 		}

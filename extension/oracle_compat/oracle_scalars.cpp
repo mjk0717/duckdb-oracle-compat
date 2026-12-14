@@ -1,5 +1,6 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -219,6 +220,40 @@ void TransformText(DataChunk &args, ExpressionState &, Vector &result) {
 	});
 }
 
+template <bool LEFT, bool RIGHT>
+void TrimCharacter(DataChunk &args, ExpressionState &, Vector &result) {
+	BinaryExecutor::Execute<string_t, string_t, string_t>(
+	    args.data[0], args.data[1], result, [&](string_t source, string_t token) -> optional<string_t> {
+		    const auto width = token.GetSize();
+		    if (!width) {
+			    return nullopt;
+		    }
+		    const auto match = token.GetData();
+		    if (width > 1) {
+			    int bytes;
+			    if (Utf8Proc::UTF8ToCodepoint(match, bytes, width) < 0 || static_cast<idx_t>(bytes) != width) {
+				    throw InvalidInputException("Oracle TRIM requires one trim character");
+			    }
+		    }
+		    const auto data = source.GetData();
+		    idx_t begin = 0, end = source.GetSize();
+		    if (LEFT) {
+			    while (end - begin >= width && memcmp(data + begin, match, width) == 0) {
+				    begin += width;
+			    }
+		    }
+		    if (RIGHT) {
+			    while (end - begin >= width && memcmp(data + end - width, match, width) == 0) {
+				    end -= width;
+			    }
+		    }
+		    if (end == begin) {
+			    return nullopt;
+		    }
+		    return StringVector::AddString(result, data + begin, end - begin);
+	    });
+}
+
 template <class T>
 void Nanvl(DataChunk &args, ExpressionState &, Vector &result) {
 	auto values = args.data[0].Values<T>();
@@ -240,8 +275,10 @@ void Nanvl(DataChunk &args, ExpressionState &, Vector &result) {
 } // namespace
 
 void RegisterOracleScalars(ExtensionLoader &loader) {
-	auto add = [&](const char *name, vector<LogicalType> args, LogicalType output, scalar_function_t fn) {
+	auto add = [&](const char *name, vector<LogicalType> args, LogicalType output, scalar_function_t fn,
+	               FunctionNullHandling null_handling = FunctionNullHandling::DEFAULT_NULL_HANDLING) {
 		ScalarFunction f(Identifier(name), std::move(args), std::move(output), std::move(fn));
+		f.SetNullHandling(null_handling);
 		f.SetFallible();
 		loader.RegisterFunction(std::move(f));
 	};
@@ -250,6 +287,9 @@ void RegisterOracleScalars(ExtensionLoader &loader) {
 	add("__ora_instr", {text, text, integer, integer}, integer, Instr<false>);
 	add("__ora_instrb", {text, text, integer, integer}, integer, Instr<true>);
 	add("__ora_substrb", {text, integer, integer}, text, SubstrBytes);
+	add("__ora_trim", {text, text}, text, TrimCharacter<true, true>, FunctionNullHandling::SPECIAL_HANDLING);
+	add("__ora_ltrim", {text, text}, text, TrimCharacter<true, false>, FunctionNullHandling::SPECIAL_HANDLING);
+	add("__ora_rtrim", {text, text}, text, TrimCharacter<false, true>, FunctionNullHandling::SPECIAL_HANDLING);
 	add("initcap", {text}, text, TransformText<TextOp::INITCAP>);
 	add("asciistr", {text}, text, TransformText<TextOp::ASCII_STR>);
 	add("unistr", {text}, text, TransformText<TextOp::UNI_STR>);
