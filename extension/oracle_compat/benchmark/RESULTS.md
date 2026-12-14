@@ -142,3 +142,36 @@ An intermediate build took 1.14% longer for `TO_CHAR` with a timestamp. A subseq
 All nine extension SQL files passed under the default settings, with optimization disabled and with warnings treated as errors. The wider linked run had 671 passes, 34 failures and six skips. The same 34 upstream files failed at the reference commit. The skipped tests require the legacy parser, TPC-DS or TPC-H. No upstream test expectations were changed.
 
 A separate check compared 10,000 generated dates and times from years 1–9999 and fixed-point numbers against Python datetime and Decimal rounding with no mismatches. A saved view using the three conversion and truncation functions also returned the expected results after reopening the database. The checks used the [Oracle format documentation](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Format-Models.html). No live Oracle database was used.
+
+## Oracle analytics and reporting
+
+The reference shell is the Oracle compatibility build at `9e1e7673a7`. The fixture has one million rows, 1,000 departments and ties for the most recent period. Each process ran on the same logical CPU with one DuckDB thread. After two warm-ups per process the script timed eight executions of each query per build in ABBA order. It checked each output against the reference, including a checksum of the ordered strings. To repeat one run with the two shells available locally, use
+
+```powershell
+python extension/oracle_compat/benchmark/analytics.py build/oracle/duckdb-9e1e7673a7.exe build/oracle/duckdb.exe --rounds 4 --alternate-order
+```
+
+The three summary columns give independent medians across three runs. A negative percentage means less elapsed time. The group control uses identical SQL. The remaining pairs in [analytics.py](analytics.py) compare expressions producing the same results on the fixture. The reference for KEEP max uses an explicit sort key and `arg_min_null`. KEEP sum uses a windowed dense rank, a filter and a sum. Numeric bucket uses CASE and floor. Report share uses division by a window sum with NULLIF.
+
+| Case | Before ms | After ms | Change | Individual runs |
+|---|---:|---:|---:|---:|
+| group control | 3.94915 | 3.91995 | -0.74% | -0.74% / -2.78% / +2.05% |
+| report share | 18.99755 | 17.76715 | -6.84% | -6.84% / -7.69% / -5.08% |
+| ordered list | 154.94995 | 158.96830 | +2.49% | +0.74% / +2.49% / +3.08% |
+| KEEP max | 26.35780 | 26.58270 | -0.92% | -0.92% / -1.83% / +9.53% |
+| KEEP sum | 195.69510 | 14.39995 | -92.62% | -92.60% / -92.62% / -92.72% |
+| running fill | 215.33260 | 214.33260 | -0.46% | -0.34% / -0.46% / -0.82% |
+| percentile | 29.56360 | 29.65760 | +0.86% | +0.86% / -0.08% / +0.98% |
+| hypothetical rank | 3.56155 | 3.59875 | +0.59% | +1.72% / +0.19% / +0.59% |
+| standard deviation | 7.37715 | 7.36450 | -0.15% | -0.15% / -1.75% / +0.19% |
+| numeric bucket | 8.73565 | 5.76215 | -34.25% | -34.42% / -34.25% / -29.80% |
+
+KEEP sum maintains the best key and the sum for its ties in each group, avoiding a window sort. An early hypothetical RANK implementation took 5.99810 ms against 3.64250 ms (+63.35%). Removing an unnecessary COALESCE in the aggregate filter restored the simple comparison for a non-NULL constant with NULLS LAST.
+
+Ordered LISTAGG took 2.49% longer across builds. Its physical plan matched the explicit expression. As a separate control, running both expressions on the new shell with `--rounds 8 --alternate-order` gave 160.73550 ms for native ordering and 160.08100 ms for WITHIN GROUP (-0.41%). Analytic percentile and hypothetical rank measured -1.45% and -1.33% in that control. These timings cover this data distribution and hardware only.
+
+### Validation
+
+All ten extension SQL files passed with default settings, with the optimizer disabled and with warnings treated as errors. The wider linked run had 799 passes, 36 failures and nine skips. The 34 failures in the previous run recurred. Two additional window tests in the expanded suite (`test_quantile_window.test` and `test_window_order_collate.test`) depend on NULL concatenation and empty-string behavior. Both differences also reproduced on the reference shell. The skips require the legacy parser, TPC-DS or TPC-H. No upstream test expectations were edited.
+
+All 448 hypothetical rank results agreed with inserting the target row and computing the corresponding window functions. A separate four-thread check on 400,000 rows compared KEEP with long composite keys, NTH_VALUE FROM LAST and WIDTH_BUCKET against explicit equivalents. A saved analytics view returned the expected results after reopening the database. Validation used the [Oracle SQL references and examples](../README.md#analytics-and-reporting) and local DuckDB builds. It did not include a live Oracle instance.

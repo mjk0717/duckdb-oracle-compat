@@ -12,6 +12,7 @@
 #include "duckdb/planner/planner_extension.hpp"
 
 namespace duckdb {
+void RegisterOracleAnalytics(ExtensionLoader &loader);
 namespace {
 
 LogicalType BindNumber(BindLogicalTypeInput &input) {
@@ -98,6 +99,7 @@ void LoadOracleCompat(ExtensionLoader &loader) {
 	loader.RegisterType("oracle_date", LogicalType::TIMESTAMP_S);
 
 	RegisterDual(loader);
+	RegisterOracleAnalytics(loader);
 	PlannerExtension planner;
 	planner.get_sql_value_function = OracleValueFunction;
 	PlannerExtension::Register(DBConfig::GetConfig(loader.GetDatabaseInstance()), std::move(planner));

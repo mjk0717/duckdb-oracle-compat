@@ -81,6 +81,52 @@ Hierarchy execution materializes the input once and tracks a list of row identif
 
 Bare `NUMBER` has no single fixed scale, and precision 19 through 38 would use 128-bit storage. Both forms are rejected. Calculations on supported columns may still widen under DuckDB's normal arithmetic rules.
 
+## Analytics and reporting
+
+The following queries use the same small sales table. A store can have multiple sales on its last day. The first query sums all those sales, then compares a store's total for the entire period with the total across all stores.
+
+```sql
+CREATE TABLE sales(store_id INTEGER, sold_on DATE, amount NUMBER(12,2), item VARCHAR2(30));
+INSERT INTO sales VALUES
+    (1, DATE '2026-01-01', 10, 'A'), (1, DATE '2026-01-02', 15, 'B'),
+    (1, DATE '2026-01-02', 25, 'A'), (2, DATE '2026-01-03', 50, 'C');
+
+SELECT store_id,
+       SUM(amount) KEEP (DENSE_RANK LAST ORDER BY sold_on) AS latest_day_total,
+       ROUND(100 * RATIO_TO_REPORT(SUM(amount)) OVER (), 2) AS share_pct,
+       LISTAGG(DISTINCT item, ', ') WITHIN GROUP (ORDER BY item) AS items
+FROM sales GROUP BY store_id ORDER BY store_id;
+-- 1, 40.00, 50.00, A, B
+-- 2, 50.00, 50.00, C
+
+SELECT store_id, sold_on, item,
+       LAST_VALUE(amount) IGNORE NULLS OVER (
+           PARTITION BY store_id ORDER BY sold_on, item ROWS UNBOUNDED PRECEDING
+       ) AS last_known,
+       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)
+           OVER (PARTITION BY store_id) AS store_median
+FROM sales ORDER BY store_id, sold_on, item;
+
+SELECT RANK(20) WITHIN GROUP (ORDER BY amount DESC) AS hypothetical_rank,
+       DENSE_RANK(20) WITHIN GROUP (ORDER BY amount DESC) AS peer_rank
+FROM sales;
+```
+
+| Oracle SQL | Behavior and limits |
+| --- | --- |
+| [RATIO_TO_REPORT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/RATIO_TO_REPORT.html) | Uses a partition sum and DOUBLE division. A NULL measure or zero sum yields NULL. Materialize volatile expressions first. |
+| [KEEP (DENSE_RANK FIRST or LAST)](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/FIRST.html) | Supports MIN, MAX, SUM, COUNT, AVG, STDDEV and VARIANCE as grouped or partitioned aggregates. Includes all ties. A NULL measure can win the rank. Multiple order keys support mixed directions and explicit NULL placement. Use deterministic measures and keys. |
+| [LISTAGG](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/LISTAGG.html) | WITHIN GROUP accepts multiple keys and the analytic OVER form. DISTINCT uses DuckDB's aggregate ordering rules. In a grouped DISTINCT aggregate, order by the measure. The Oracle ON OVERFLOW clause and VARCHAR2 length ceiling are outside this subset. |
+| [Value windows](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/NTH_VALUE.html) | LAG, LEAD, FIRST_VALUE, LAST_VALUE and NTH_VALUE accept IGNORE NULLS or RESPECT NULLS after the closing parenthesis. NTH_VALUE accepts FROM FIRST and FROM LAST. FROM LAST walks the current frame backwards and respects frame boundaries. |
+| [PERCENTILE_CONT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/PERCENTILE_CONT.html), [PERCENTILE_DISC](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/PERCENTILE_DISC.html) | Ordered-set percentiles also work with OVER. Use one sort key and a constant fraction between 0 and 1. Descending order is supported, including fraction zero. |
+| [Hypothetical ranks](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/RANK.html) | RANK, DENSE_RANK, PERCENT_RANK and CUME_DIST accept WITHIN GROUP with a constant target per order key. Counts use a lexicographic filter. DENSE_RANK counts distinct key tuples. |
+| [WIDTH_BUCKET](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/WIDTH_BUCKET.html) | Equal-width bins for numbers and datetimes. The first endpoint is inclusive and the second exclusive. Underflow is 0 and overflow is n+1. Supply a constant positive bucket count up to 2147483647. Extreme decimal differences or products exceeding signed 128-bit range can raise overflow. |
+| [STDDEV](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/STDDEV.html), [VARIANCE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/VARIANCE.html) | Both return 0 for one non-NULL observation and NULL for none. STDDEV_SAMP and VAR_SAMP retain their native semantics. |
+
+Use `OVER ()` or `OVER (PARTITION BY ...)` for reporting ratios, KEEP, ordered LISTAGG and analytic percentiles. In KEEP and WITHIN GROUP, NULLs sort last for ascending keys and first for descending keys by default. Existing DuckDB window ordering settings still apply to regular OVER clauses. Specify NULLS FIRST or NULLS LAST explicitly where it matters.
+
+The examples cover common patterns such as [retrieving latest values](https://stackoverflow.com/questions/40404497/select-latest-row-for-each-group-from-oracle), [reporting percentages](https://stackoverflow.com/questions/65863143/oracle-sql-to-calculate-percentage) and [carrying a previous non-NULL value forward](https://stackoverflow.com/questions/74526145/oracle-sql-how-to-fill-null-value-with-data-from-most-recent-previous-date-that-is-not-null).
+
 ## Dates and intervals
 
 **Choose the storage type when creating a table.** Use `ORACLE_DATE` to retain time through whole seconds. A column declared `DATE` still stores only the calendar day, including on insert from `SYSDATE`. Existing files and tables keep their physical types. Converting all DATE columns to seconds would double their uncompressed width from four to eight bytes and substantially increase date-only subtraction costs in [the storage comparison](benchmark/RESULTS.md). Use `CAST(value AS DATE)` or `TO_DATE` before inserting a fractional timestamp to discard subsecond digits. A direct DuckDB cast to `TIMESTAMP_S` can round instead.

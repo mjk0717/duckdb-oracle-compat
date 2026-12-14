@@ -115,8 +115,28 @@ static void RewriteFilteredCountStar(WindowExpression &window) {
 	window.SetFunctionName(CountFun::Name);
 }
 
+#ifdef DUCKDB_ORACLE_COMPAT
+// Shared with the ordered-set aggregate binder, including decimal fractions and descending zero.
+void NegatePercentileFractions(ClientContext &context, unique_ptr<Expression> &bound, bool desc);
+#endif
+
 BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_t depth) {
 	QueryErrorContext error_context(window.GetQueryLocation());
+#ifdef DUCKDB_ORACLE_COMPAT
+	bool percentile_desc = false;
+	const bool percentile = window.GetQualifiedName().Path().size() == 1 &&
+	                        (window.FunctionName() == "percentile_disc" || window.FunctionName() == "percentile_cont");
+	if (percentile) {
+		if (window.GetArguments().size() != 1 || window.ArgOrders().size() != 1 || window.Distinct()) {
+			throw BinderException(window, "Analytic percentile requires one fraction and one WITHIN GROUP order key");
+		}
+		percentile_desc = window.ArgOrders()[0].type == OrderType::DESCENDING;
+		window.SetFunctionName(window.FunctionName() == "percentile_disc" ? "quantile_disc" : "quantile_cont");
+		auto &args = window.GetArgumentsMutable();
+		args.insert(args.begin(), FunctionArgument(std::move(window.ArgOrdersMutable()[0].expression)));
+		window.ArgOrdersMutable().clear();
+	}
+#endif
 
 	RewriteFilteredCountStar(window);
 
@@ -189,6 +209,11 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 			bound_args.push_back(BindChild(child.GetExpressionMutable(), depth, error, child.GetName()));
 		}
 	}
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (percentile && !error.HasError()) {
+		NegatePercentileFractions(context, bound_args[1], percentile_desc);
+	}
+#endif
 	auto bound_partitions = vector<unique_ptr<Expression>>::WithCapacity(window.Partitions().size());
 	for (auto &child : window.PartitionsMutable()) {
 		bound_partitions.push_back(BindChild(child, depth, error));

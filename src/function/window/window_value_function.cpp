@@ -1293,6 +1293,55 @@ WindowFunction NthValueFun::GetFunction() {
 	return fun;
 }
 
+#ifdef DUCKDB_ORACLE_COMPAT
+// Walk the existing frame backwards. Reversing ORDER BY would change running
+// frame boundaries and would require a separate window sort.
+static void NthFromLast(ExecutionContext &, DataChunk &eval_chunk, DataChunk &bounds, Vector &result, idx_t row_idx,
+                        OperatorSinkInput &sink) {
+	auto &global = sink.global_state.Cast<WindowValueGlobalState>();
+	auto &local = sink.local_state.Cast<WindowValueLocalState>();
+	auto &frames = local.frames;
+	WindowInputExpression nth(eval_chunk, global.executor.child_idx[1]);
+	WindowAggregator::EvaluateSubFrames(
+	    bounds, global.executor.wexpr.WindowExclude(), bounds.size(), row_idx, frames, [&](idx_t i) {
+		    if (!nth.CellIsNull(i)) {
+			    auto pos = nth.GetCell<int64_t>(i);
+			    if (pos < 1) {
+				    throw InvalidInputException("NTH_VALUE FROM LAST requires a positive position");
+			    }
+			    auto remaining = idx_t(pos);
+			    for (idx_t f = frames.size(); f-- > 0;) {
+				    const auto &frame = frames[f];
+				    if (frame.start >= frame.end) {
+					    continue;
+				    }
+				    auto index =
+				        WindowBoundariesState::FindPrevStart(*local.ignore_nulls, frame.start, frame.end, remaining);
+				    if (!remaining) {
+					    local.cursor->CopyCell(0, index, result, i);
+					    return;
+				    }
+			    }
+		    }
+		    FlatVector::SetNull(result, i, true);
+	    });
+}
+
+WindowFunction OracleNthLast() {
+	// This is a distinct catalog function. Sharing the NTH_VALUE expression type would
+	// let the optimizer merge FROM FIRST and FROM LAST on identical frames.
+	WindowFunction fn(Identifier("__ora_nth_last"), {}, LogicalType::ANY, ExpressionType::WINDOW_FUNCTION,
+	                  WindowNthValueExecutor::Bind, WindowNthValueExecutor::GetBounds,
+	                  WindowNthValueExecutor::GetSharing, WindowNthValueExecutor::GetGlobal,
+	                  WindowNthValueExecutor::GetLocal, WindowValueLocalState::Sinker, WindowValueLocalState::Finalizer,
+	                  NthFromLast);
+	fn.GetSignature().AddParameter("expr", LogicalTypeId::ANY).AddParameter("n", LogicalType::BIGINT);
+	fn.SetCanExclude(true);
+	fn.SetCanOrderBy(false);
+	return fn;
+}
+#endif
+
 void WindowNthValueExecutor::GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds,
                                      Vector &result, idx_t row_idx, OperatorSinkInput &sink) {
 	auto &gvstate = sink.global_state.Cast<WindowValueGlobalState>();

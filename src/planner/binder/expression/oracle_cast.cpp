@@ -162,6 +162,19 @@ static const char *WholeDurationUnit(const interval_t &value) {
 const char *TemporalFunction(ClientContext &context, const Identifier &name, bool is_operator,
                              vector<unique_ptr<Expression>> &args) {
 	using Id = LogicalTypeId;
+	if (!is_operator && args.size() == 4 && name == "width_bucket") {
+		// Casting text directly to the integer bounds would round fractional measures.
+		if (!args[0]->GetReturnType().IsTemporal() && !args[1]->GetReturnType().IsTemporal() &&
+		    !args[2]->GetReturnType().IsTemporal()) {
+			for (idx_t i = 0; i < 3; i++) {
+				NumericLiteral(args[i]);
+				if (args[i]->GetReturnType().id() == Id::VARCHAR) {
+					args[i] = BoundCastExpression::AddCastToType(context, std::move(args[i]), LogicalType::DOUBLE);
+				}
+			}
+		}
+		return nullptr;
+	}
 	if (!is_operator && args.size() == 3 && name == "__ora_format_date") {
 		auto type = args[0]->GetReturnType().id();
 		if (type == Id::TIMESTAMP_NS) {

@@ -232,6 +232,62 @@ static void TranslateIntervals(Query &query) {
 	}
 }
 
+// Preserve the original argument and order expressions. The PEG transformer handles them
+// as ordinary AST children, including parameter positions and quoted identifiers.
+static void TranslateAnalytics(Query &query) {
+	auto &parts = query.parts;
+	for (idx_t i = 0; i + 1 < parts.size(); i++) {
+		if (!query.Is(i + 1, "(") || (i && query.Is(i - 1, "."))) {
+			continue;
+		}
+		const auto close = parts[i + 1].close;
+		auto j = close + 1;
+		if (query.Is(j, "keep") && query.Is(j + 1, "(") && query.Is(j + 2, "dense_rank") &&
+		    (query.Is(j + 3, "first") || query.Is(j + 3, "last")) && query.Is(j + 4, "order") &&
+		    query.Is(j + 5, "by")) {
+			if (!query.Is(i, "min") && !query.Is(i, "max") && !query.Is(i, "sum") && !query.Is(i, "avg") &&
+			    !query.Is(i, "count") && !query.Is(i, "stddev") && !query.Is(i, "variance")) {
+				throw ParserException("Unsupported aggregate for Oracle KEEP");
+			}
+			parts[i].text = "__ora_keep_" + parts[j + 3].key + "_" + parts[i].key;
+			parts[i + 1].close = parts[j + 1].close;
+			for (idx_t k = close; k < j + 4; k++) {
+				parts[k].text.clear();
+				parts[k].key.clear();
+			}
+			parts[j + 4].adjacent = false;
+			query.changed = true;
+			continue;
+		}
+		if (!query.Is(i, "first_value") && !query.Is(i, "last_value") && !query.Is(i, "lag") && !query.Is(i, "lead") &&
+		    !query.Is(i, "nth_value")) {
+			continue;
+		}
+		bool reverse = false;
+		if (query.Is(i, "nth_value") && query.Is(j, "from") && (query.Is(j + 1, "first") || query.Is(j + 1, "last"))) {
+			reverse = query.Is(j + 1, "last");
+			j += 2;
+		}
+		string modifier;
+		if ((query.Is(j, "ignore") || query.Is(j, "respect")) && query.Is(j + 1, "nulls")) {
+			modifier = " " + parts[j].key + " NULLS";
+			j += 2;
+		}
+		if (j == close + 1 || !query.Is(j, "over")) {
+			continue;
+		}
+		if (reverse) {
+			parts[i].text = "__ora_nth_last";
+		}
+		parts[close].text = modifier + ")";
+		for (idx_t k = close + 1; k < j; k++) {
+			parts[k].text.clear();
+			parts[k].key.clear();
+		}
+		query.changed = true;
+	}
+}
+
 unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options, const CompiledGrammar &grammar) {
 	const auto start = tokens.Position();
 	auto end = start;
@@ -245,7 +301,12 @@ unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options,
 		                     StringUtil::CIEquals(tokens.GetToken(end - 1).text, "connect")) ||
 		                    StringUtil::CIEquals(token.text, "minus") || StringUtil::CIEquals(token.text, "interval") ||
 		                    (tokens.GetToken(end - 1).text == ")" &&
-		                     (StringUtil::CIEquals(token.text, "day") || StringUtil::CIEquals(token.text, "year"))) ||
+		                     (StringUtil::CIEquals(token.text, "day") || StringUtil::CIEquals(token.text, "year") ||
+		                      StringUtil::CIEquals(token.text, "keep") || StringUtil::CIEquals(token.text, "ignore") ||
+		                      StringUtil::CIEquals(token.text, "respect") ||
+		                      (StringUtil::CIEquals(token.text, "from") && end + 1 < tokens.Size() &&
+		                       (StringUtil::CIEquals(tokens.GetToken(end + 1).text, "first") ||
+		                        StringUtil::CIEquals(tokens.GetToken(end + 1).text, "last"))))) ||
 		                    (end >= start + 2 && token.text == ")" && tokens.GetToken(end - 1).text == "+" &&
 		                     tokens.GetToken(end - 2).text == "("))) {
 			candidate = true;
@@ -288,6 +349,7 @@ unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options,
 		throw ParserException("Cannot mix anonymous and explicit parameters in Oracle SQL");
 	}
 	TranslateIntervals(query);
+	TranslateAnalytics(query);
 	auto sql = query.Rewrite(0, parts.size(), 0);
 	if (!query.changed) {
 		return nullptr;

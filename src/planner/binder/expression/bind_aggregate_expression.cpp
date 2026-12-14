@@ -97,7 +97,7 @@ static Value NegatePercentileValue(const Value &v, const bool desc) {
 	}
 }
 
-static void NegatePercentileFractions(ClientContext &context, unique_ptr<Expression> &bound, bool desc) {
+void NegatePercentileFractions(ClientContext &context, unique_ptr<Expression> &bound, bool desc) {
 	if (!bound->IsFoldable()) {
 		return;
 	}

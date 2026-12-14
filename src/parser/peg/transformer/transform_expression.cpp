@@ -1,6 +1,7 @@
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #ifdef DUCKDB_ORACLE_COMPAT
 #include "duckdb/parser/oracle_interval.hpp"
+#include "oracle_analytics.hpp"
 #include "oracle_date_format.hpp"
 #endif
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -328,6 +329,44 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 	if (filter_clause) {
 		filter_expr = std::move(*filter_clause);
 	}
+	auto lowercase_name = StringUtil::Lower(qualified_function.Name().GetIdentifierName());
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (qualified_function.Path().size() == 1) {
+		if (within_group_clause && (lowercase_name == "rank" || lowercase_name == "dense_rank" ||
+		                            lowercase_name == "percent_rank" || lowercase_name == "cume_dist")) {
+			if (distinct || !order_modifier->orders.empty() || over_clause || filter_expr || export_clause ||
+			    function_expression_arguments.has_ignore_nulls) {
+				throw ParserException("Unsupported modifier for Oracle hypothetical rank");
+			}
+			return oracle_compat::HypotheticalRank(lowercase_name, function_children, *within_group_clause);
+		}
+		if (within_group_clause && lowercase_name == "listagg") {
+			if (!order_modifier->orders.empty()) {
+				throw ParserException("Oracle LISTAGG cannot have two ORDER BY clauses");
+			}
+			if (over_clause) {
+				oracle_compat::PartitionOnly(**over_clause, "LISTAGG");
+			}
+			order_modifier->orders = std::move(*within_group_clause);
+			oracle_compat::OracleOrdering(order_modifier->orders);
+			within_group_clause = nullopt;
+		}
+		if (StringUtil::StartsWith(lowercase_name, "__ora_keep_first_") ||
+		    StringUtil::StartsWith(lowercase_name, "__ora_keep_last_")) {
+			if (distinct || filter_expr || export_clause || within_group_clause ||
+			    function_expression_arguments.has_ignore_nulls) {
+				throw ParserException("Unsupported modifier for Oracle KEEP");
+			}
+			if (over_clause) {
+				oracle_compat::PartitionOnly(**over_clause, "KEEP");
+			}
+			oracle_compat::TransformKeep(lowercase_name, function_children, order_modifier->orders);
+		}
+		if (lowercase_name == "stddev" || lowercase_name == "variance") {
+			lowercase_name = "__ora_" + lowercase_name;
+		}
+	}
+#endif
 	if (within_group_clause) {
 		if (distinct) {
 			throw ParserException("DISTINCT is not allowed in combination with WITHIN GROUP");
@@ -346,8 +385,6 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		// COUNT(*) gets converted into COUNT()
 		function_children.clear();
 	}
-	auto lowercase_name = StringUtil::Lower(qualified_function.Name().GetIdentifierName());
-
 #ifdef DUCKDB_ORACLE_COMPAT
 	// Leave schema-qualified names to normal function lookup.
 	if (qualified_function.Path().size() == 1 &&
@@ -397,6 +434,16 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		expr->ArgOrdersMutable() = std::move(order_modifier->orders);
 		expr->DistinctMutable() = distinct;
 		transformer.in_window_definition = false;
+#ifdef DUCKDB_ORACLE_COMPAT
+		if (qualified_function.Path().size() == 1) {
+			if (lowercase_name == "ratio_to_report") {
+				return oracle_compat::ReportRatio(std::move(expr));
+			}
+			if (within_group_clause && (lowercase_name == "percentile_cont" || lowercase_name == "percentile_disc")) {
+				oracle_compat::PartitionOnly(*expr, lowercase_name);
+			}
+		}
+#endif
 		return std::move(expr);
 	}
 	if (lowercase_name == "count" && function_children.empty()) {

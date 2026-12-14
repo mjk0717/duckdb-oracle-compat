@@ -1,6 +1,8 @@
 project(OracleCompatExtension)
 
-build_extension_library(oracle_compat NO_LOADABLE oracle_compat_extension.cpp)
+build_extension_library(oracle_compat NO_LOADABLE oracle_compat_extension.cpp oracle_analytics.cpp)
+target_include_directories(oracle_compat_extension PRIVATE
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../core_functions/include)
 
 install(
   TARGETS oracle_compat_extension
