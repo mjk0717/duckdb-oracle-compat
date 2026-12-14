@@ -83,18 +83,37 @@ A single-source walk projecting only `LEVEL` and direct `PRIOR` key columns can 
 
 Bare `NUMBER` has no single fixed scale, and precision 19 through 38 would use 128-bit storage. Both forms are rejected. Calculations on supported columns may still widen under DuckDB's normal arithmetic rules.
 
-## REGEXP_COUNT
+## Regular expressions
 
-`REGEXP_COUNT(source_char, pattern [, position [, match_param]])` returns a `BIGINT` count of non-overlapping matches. The optional positive integer position starts at 1 and counts Unicode code points. No matches or a position past the input return zero. A NULL or empty source or pattern, or a NULL position, returns NULL. A NULL match parameter uses the defaults.
+The **unreleased v1.0.1 source** adds Oracle-style LIKE, INSTR, SUBSTR and REPLACE operations to the REGEXP_COUNT support shipped in v1.0.0. The v1.0.0 JDBC driver retains DuckDB's original REGEXP_REPLACE behavior.
+
+All five calls take `source_char, pattern` first. Optional arguments are positional and follow the order shown below.
+
+| Function | Optional arguments | Result |
+|---|---|---|
+| [REGEXP_LIKE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Pattern-matching-Conditions.html) | `match_param` | BOOLEAN indicating whether any substring matches |
+| [REGEXP_COUNT](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/REGEXP_COUNT.html) | `position, match_param` | BIGINT count of non-overlapping matches, or 0 |
+| [REGEXP_INSTR](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/REGEXP_INSTR.html) | `position, occurrence, return_option, match_param, subexpr` | BIGINT character position, or 0 for a missing match or group |
+| [REGEXP_SUBSTR](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/REGEXP_SUBSTR.html) | `position, occurrence, match_param, subexpr` | Matched text, or NULL for a missing or empty match |
+| [REGEXP_REPLACE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/REGEXP_REPLACE.html) | `replace_string, position, occurrence, match_param` | Updated text, or the original input if no match was selected |
 
 ```sql
-SELECT REGEXP_COUNT('a,b,,c', ',') FROM dual;               -- 3
-SELECT REGEXP_COUNT('서울A 서울a', 'a', 4, 'i') FROM dual;  -- 1
+SELECT REGEXP_LIKE('Order 42', '^order', 'i') FROM dual;                  -- true
+SELECT REGEXP_COUNT('a,b,,c', ',') FROM dual;                             -- 3
+SELECT REGEXP_INSTR('é12x34', '[0-9]+', 1, 2, 1) FROM dual;              -- 7
+SELECT REGEXP_SUBSTR('a12 b34', '([a-z])([0-9]+)', 1, 2, NULL, 2);     -- 34
+SELECT REGEXP_REPLACE('a12 b34', '([a-z])([0-9]+)', '\2-\1');          -- 12-a 34-b
+SELECT REGEXP_REPLACE('a1b2', '[0-9]');                                  -- ab
+SELECT REGEXP_REPLACE('a1b2', '[0-9]', '#', 1, 2);                       -- a1b#
 ```
 
-The [Oracle match parameters](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/REGEXP_COUNT.html) are `i` and `c` for case sensitivity (last wins), `n` for dots matching newlines, `m` for line anchors and `x` for ignoring unescaped pattern whitespace outside character classes. The default is case-sensitive. Patterns are limited to 512 UTF-8 bytes.
+* Positions start at 1 and count Unicode code points. INSTR returns the start by default or the first position after the match with `return_option=1`. INSTR and SUBSTR select the first occurrence by default. `subexpr=0` selects the complete match and 1–9 select a capture.
+* **Unqualified REGEXP_REPLACE replaces all matches by default** (`occurrence=0`). Use a positive occurrence for a single match. An omitted or NULL replacement deletes matches. Replacement text accepts up to 500 references `\1` through `\9` and `\\` for a literal backslash. Use `main.regexp_replace('aaa','a','b')` for DuckDB's first-match behavior (`baa`). Constant text options such as `'g'` in argument four also select DuckDB's native overload.
+* `i` and `c` control case sensitivity (last wins, default sensitive), `n` lets a dot match a newline, `m` enables line anchors and `x` ignores unescaped whitespace outside character classes. A NULL `match_param` uses the defaults. Patterns are limited to 512 UTF-8 bytes.
+* Empty strings follow Oracle NULL handling. NULL sources and explicit NULL numeric arguments return NULL. A NULL pattern returns NULL except in REPLACE, which retains the source. An empty replacement result becomes NULL.
+* Matching uses DuckDB's RE2 engine. Pattern backreferences, lookaround, byte-level `\C` and Oracle session collation are unsupported. Unicode and alternative matching can differ from Oracle. Each execution thread caches up to four pattern and option combinations per expression. Matches are scanned without materializing a list.
 
-Matching uses DuckDB's RE2 engine. Backreferences, lookaround and byte-level `\C` are unsupported. Oracle session collation and linguistic matching are not emulated. Each execution thread reuses up to four pattern and option combinations per expression. Counting does not materialize a list of matches.
+See the [count tests](test/sql/oracle_regexp.test) and [search and replacement tests](test/sql/oracle_regexp_search.test).
 
 ## Analytics and reporting
 

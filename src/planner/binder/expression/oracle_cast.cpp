@@ -183,6 +183,41 @@ void Arithmetic(const Identifier &name, vector<unique_ptr<Expression>> &args) {
 	}
 }
 
+// Oracle uses a numeric position where the four-argument DuckDB overload takes constant text options.
+// Keep the native overload for option strings, including foldable expressions such as 'g' || 'i'.
+const char *RegexpFunction(ClientContext &context, const Identifier &name, vector<unique_ptr<Expression>> &args) {
+	const bool replace = name == "regexp_replace";
+	const bool instr = name == "regexp_instr";
+	const bool substr = name == "regexp_substr";
+	const bool like = name == "regexp_like";
+	if (!replace && !instr && !substr && !like && name != "regexp_count") {
+		return nullptr;
+	}
+	if (replace && args.size() == 4 && args[3]->GetReturnType().id() == LogicalTypeId::VARCHAR &&
+	    args[3]->IsFoldable()) {
+		Value value;
+		if (ExpressionExecutor::TryEvaluateScalar(context, *args[3], value) && !value.IsNull()) {
+			auto text = StringValue::Get(value);
+			StringUtil::Trim(text);
+			if (!text.empty() && StringUtil::CharacterIsAlpha(text[0])) {
+				return nullptr;
+			}
+		}
+	}
+	// Coerce text positions, occurrences, return options and group numbers once in the bound plan.
+	const idx_t flags = like ? 2 : instr || replace ? 5 : substr ? 4 : 3;
+	for (idx_t i = 0; i < args.size(); i++) {
+		const bool text = i < 2 || (replace && i == 2) || i == flags;
+		const auto &type = args[i]->GetReturnType();
+		if (text && type.IsNumeric()) {
+			args[i] = BoundCastExpression::AddCastToType(context, std::move(args[i]), LogicalType::VARCHAR);
+		} else if (!text && type.id() == LogicalTypeId::VARCHAR) {
+			args[i] = BoundCastExpression::AddCastToType(context, std::move(args[i]), LogicalType::DOUBLE);
+		}
+	}
+	return replace ? "__ora_regexp_replace" : nullptr;
+}
+
 // A whole number of a single fixed unit needs no floating point scaling. This also
 // normalizes hours/minutes/seconds beyond one day for EXTRACT(DAY FROM ...).
 static const char *WholeDurationUnit(const interval_t &value) {

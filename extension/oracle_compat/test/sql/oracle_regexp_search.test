@@ -1,0 +1,246 @@
+# name: extension/oracle_compat/test/sql/oracle_regexp_search.test
+# description: Oracle regular expression predicates, positions, captures and replacement semantics
+# group: [oracle_compat]
+
+require oracle_compat
+
+query I
+SELECT count(*) FROM (VALUES ('Alan'), ('adam'), ('Bob'), (NULL), ('')) n(s)
+WHERE REGEXP_LIKE(s, '^a', 'i');
+----
+2
+
+query IIII
+SELECT REGEXP_LIKE('A12', '[[:digit:]]+')::INTEGER, REGEXP_LIKE('A', 'a', 'ic')::INTEGER,
+       REGEXP_LIKE('A', 'a', 'ci')::INTEGER, REGEXP_LIKE('abc', 'd')::INTEGER;
+----
+1	0	1	0
+
+query IIII
+SELECT REGEXP_LIKE(s, '^b', 'm')::INTEGER, REGEXP_LIKE(s, 'a.b', 'n')::INTEGER,
+       REGEXP_LIKE(s, 'a.b')::INTEGER, REGEXP_LIKE('ab c', 'a b [ ] c', 'x')::INTEGER
+FROM (SELECT 'a'||chr(10)||'b' AS s) t;
+----
+1	1	0	1
+
+query IIII
+SELECT REGEXP_INSTR('ab12 cd345', '[0-9]+'), REGEXP_INSTR('ab12 cd345', '[0-9]+', 5),
+       REGEXP_INSTR('ab12 cd345', '[0-9]+', 1, 2), REGEXP_INSTR('ab12 cd345', '[0-9]+', 1, 2, 1);
+----
+3	8	8	11
+
+query IIII
+SELECT REGEXP_INSTR('Aa11aa22', '(AA)([0-9]+)', 1, 2, 0, 'i', 2),
+       REGEXP_INSTR('Aa11aa22', '(AA)([0-9]+)', 1, 2, 1, 'i', 2),
+       REGEXP_INSTR('Aa11aa22', 'AA', 1, 2, 0, 'i'), REGEXP_INSTR('abc', 'z');
+----
+7	9	5	0
+
+query IIII
+SELECT REGEXP_INSTR('aaa', 'aa', 1, 2), REGEXP_INSTR('a', '(a)', 1, 1, 0, NULL, 2),
+       REGEXP_INSTR('a', '(b)?a', 1, 1, 0, NULL, 1), REGEXP_INSTR('abc','^b',2);
+----
+0	0	0	0
+
+query TTTT
+SELECT REGEXP_SUBSTR('a,b,,c', '[^,]+'), REGEXP_SUBSTR('a,b,,c', '[^,]+', 3),
+       REGEXP_SUBSTR('a,b,,c', '[^,]+', 1, 3), REGEXP_SUBSTR('a,b,,c', '[^,]+', 1, 4);
+----
+a	b	c	NULL
+
+query TTTT
+SELECT REGEXP_SUBSTR('ab12 AB34', '(ab)([0-9]+)', 1, 2, 'i'),
+       REGEXP_SUBSTR('ab12 AB34', '(ab)([0-9]+)', 1, 2, 'i', 2),
+       REGEXP_SUBSTR('ab12', '((ab)([0-9]+))', 1, 1, NULL, 3),
+       REGEXP_SUBSTR('ab12', 'ab', 1, 1, NULL, 1);
+----
+AB34	34	12	NULL
+
+query IITT
+SELECT REGEXP_INSTR('🙂éA🙂é', 'é', 2, 2), REGEXP_INSTR('🙂éA🙂é', 'é', 2, 2, 1),
+       REGEXP_SUBSTR('🙂éA🙂é', '.', 4), REGEXP_REPLACE('🙂éA🙂é', 'é', '!', 3);
+----
+5	6	🙂	🙂éA🙂!
+
+query TTTT
+SELECT REGEXP_REPLACE('a1b2','[0-9]'), REGEXP_REPLACE('a1b2','[0-9]','X'),
+       REGEXP_REPLACE('a1b2','[0-9]','X',3), REGEXP_REPLACE('a1b2','[0-9]','X',1,2);
+----
+ab	aXbX	a1bX	a1bX
+
+query TTTT
+SELECT REGEXP_REPLACE('AbAa','a','X',1,0,'i'), REGEXP_REPLACE('AbAa','a','X',1,2,'i'),
+       REGEXP_REPLACE('abc','a','X',9), REGEXP_REPLACE('abc','a','X',1,9);
+----
+XbXX	AbXa	abc	abc
+
+query TTT
+SELECT REGEXP_REPLACE('ab12 cd34','([a-z]+)([0-9]+)','\2-\1'),
+       REGEXP_REPLACE('a b','(a)?b','<\1>'), REGEXP_REPLACE('a','(a)','\\1');
+----
+12-ab 34-cd	a <>	\1
+
+# Keep the native text options and schema-qualified DuckDB calls.
+query TTT
+SELECT REGEXP_REPLACE('aaa','a','b','g'), main.regexp_replace('aaa','a','b'),
+       REGEXP_REPLACE('aaa','a','b',2,1);
+----
+bbb	baa	aba
+
+# Four arguments can mean a position or DuckDB options. Only constant option strings select DuckDB.
+query TTTT
+SELECT REGEXP_REPLACE('Aaa','a','X','g'||'i'), REGEXP_REPLACE('aaa','a','X','2'),
+       REGEXP_REPLACE('aaa','a','X',NULL), main.regexp_replace('aaa','a','X','i');
+----
+XXX	aXX	NULL	Xaa
+
+# Numeric strings in columns must be converted before evaluating each position and group.
+query IIITT
+SELECT REGEXP_LIKE(123, '2')::INTEGER, REGEXP_COUNT('a1b2','[0-9]',p),
+       REGEXP_INSTR('a1b2','([0-9])',p,n,'1',NULL,g),
+       REGEXP_SUBSTR('a1b2','([0-9])',p,n,NULL,g), REGEXP_REPLACE('a1b2','[0-9]',9,p)
+FROM (VALUES ('2','2','1'), ('3','1','1')) t(p,n,g) ORDER BY p;
+----
+1	2	5	2	a9b9
+1	1	5	2	a1b9
+
+query TTTT
+SELECT REGEXP_REPLACE('x12 y34','([a-z])([0-9]+)','\2\1',1,2),
+       REGEXP_REPLACE('abcdefghi','(.)(.)(.)(.)(.)(.)(.)(.)(.)','\9\1'),
+       REGEXP_REPLACE('a1b2c3','[0-9]',NULL,2,2),
+       REGEXP_REPLACE('tt','(a)?t','<\1>');
+----
+x12 34y	ia	a1bc3	<><>
+
+query IIII
+SELECT length(REGEXP_REPLACE('ab','(a)',repeat('\1',500))),
+       length(REGEXP_SUBSTR(repeat('é',256),repeat('é',256))),
+       REGEXP_INSTR('ab','(a)',1,1,1,NULL,0),
+       REGEXP_INSTR('ab','.',999999999999);
+----
+501	256	2	0
+
+# Long results must survive reuse of the replacement buffer and the following input vectors.
+query III
+WITH results AS MATERIALIZED (
+    SELECT i, REGEXP_SUBSTR(s,'[0-9]+-[a-z]+') AS matched,
+           REGEXP_REPLACE(s,'([0-9]+)-([a-z]+)','\2/\1') AS rewritten
+    FROM (SELECT i,i::VARCHAR||'-abcdefghijklmnop' AS s FROM range(6000) t(i)) src
+)
+SELECT count(*), count(*) FILTER (WHERE matched=i::VARCHAR||'-abcdefghijklmnop'),
+       count(*) FILTER (WHERE rewritten='abcdefghijklmnop/'||i::VARCHAR)
+FROM results;
+----
+6000	6000	6000
+
+query ITTT
+SELECT REGEXP_INSTR('ab','$',1,1,0), REGEXP_SUBSTR('abc','^'),
+       REGEXP_REPLACE('ab','^|$','!'), REGEXP_REPLACE('é🙂','z*','.');
+----
+3	NULL	!ab!	.é.🙂.
+
+query IITTT
+SELECT REGEXP_LIKE(NULL,'a')::INTEGER, REGEXP_INSTR('abc',NULL),
+       REGEXP_SUBSTR('abc',''), REGEXP_REPLACE('aa','a',''), REGEXP_REPLACE('aba','a',NULL);
+----
+NULL	NULL	NULL	NULL	b
+
+query ITITT
+SELECT REGEXP_INSTR('abc','a',NULL), REGEXP_SUBSTR('abc','a',1,NULL),
+       REGEXP_INSTR('abc','a',1,1,0,NULL,NULL), REGEXP_REPLACE('abc','a','b',1,NULL),
+       REGEXP_REPLACE('abc',NULL,'X');
+----
+NULL	NULL	NULL	NULL	abc
+
+# Positions, occurrences, return options, flags, replacements and groups can vary with each row.
+query IIITT
+SELECT i, REGEXP_COUNT(s,p,pos,f), REGEXP_INSTR(s,p,pos,n,ret,f,grp),
+       REGEXP_SUBSTR(s,p,pos,n,f,grp), REGEXP_REPLACE(s,p,r,pos,n,f)
+FROM (VALUES (1,'AaAa','(a)',1,2,0,'i',1,'<\1>'),
+             (2,'x1x22','([0-9]+)',2,2,1,NULL,1,'#'),
+             (3,'cat','z',1,1,0,'c',0,'?'),
+             (4,'abc','b',1,1,0,NULL,0,NULL),
+             (5,NULL,'.',1,1,0,NULL,0,'X')) t(i,s,p,pos,n,ret,f,grp,r) ORDER BY i;
+----
+1	4	2	a	A<a>Aa
+2	2	6	22	x1x#
+3	0	0	NULL	cat
+4	1	2	b	ac
+5	NULL	NULL	NULL	NULL
+
+# Force cache eviction across chunks and use the results after the inputs are gone.
+query IIII
+SELECT count(*) FILTER (WHERE REGEXP_LIKE(s,p)), sum(REGEXP_INSTR(s,p)),
+       count(REGEXP_SUBSTR(s,p)), count(*) FILTER (WHERE REGEXP_REPLACE(s,p)='left-right')
+FROM (SELECT 'left-'||(i%7)::VARCHAR||'right' AS s, (i%7)::VARCHAR AS p FROM range(7000) t(i)) q;
+----
+7000	42000	7000	7000
+
+statement ok
+PREPARE find_digits AS SELECT REGEXP_INSTR(?, ?, ?, ?, ?, ?, ?), REGEXP_SUBSTR(?, ?, ?, ?, ?, ?);
+
+query IT
+EXECUTE find_digits('a12b34','([0-9]+)',1,2,1,NULL,1,'a12b34','([0-9]+)',1,2,NULL,1);
+----
+7	34
+
+query ITTT
+SELECT TRY(REGEXP_INSTR('a','a',1,0)), TRY(REGEXP_SUBSTR('a','a',1,1,'c',10)),
+       TRY(REGEXP_REPLACE('a','a','b',1,-1)), TRY(REGEXP_SUBSTR('a','['));
+----
+NULL	NULL	NULL	NULL
+
+statement error
+SELECT REGEXP_LIKE('text','a','g');
+----
+Invalid REGEXP_LIKE match parameter
+
+statement error
+SELECT REGEXP_INSTR('ab','a',1,1,2);
+----
+return option must be 0 or 1
+
+statement error
+SELECT REGEXP_SUBSTR('ab','a',1,1,NULL,10);
+----
+subexpression must be an integer from 0 to 9
+
+statement error
+SELECT REGEXP_REPLACE('abc','a','b',1,-1);
+----
+occurrence must be a nonnegative integer
+
+statement error
+SELECT REGEXP_REPLACE('abc','(a)',repeat('\1',501));
+----
+at most 500 replacement backreferences
+
+statement error
+SELECT REGEXP_LIKE('abc',repeat('x',513));
+----
+exceeds 512 bytes
+
+statement error
+SELECT REGEXP_SUBSTR('abc','\C');
+----
+does not support byte matching
+
+statement error
+SELECT REGEXP_INSTR('abc','b',0);
+----
+position must be a positive integer
+
+statement error
+SELECT REGEXP_SUBSTR('abc','b',1,1.5);
+----
+occurrence must be a positive integer
+
+statement error
+SELECT REGEXP_REPLACE('abc','b','X',1,0,'g');
+----
+Invalid REGEXP_REPLACE match parameter
+
+statement error
+SELECT REGEXP_LIKE('aa','(a)\1');
+----
+Invalid REGEXP_LIKE pattern

@@ -25,6 +25,7 @@
 #include "duckdb/planner/oracle_cast.hpp"
 #endif
 
+#include <algorithm>
 #include <functional>
 
 namespace duckdb {
@@ -468,6 +469,21 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 		oracle_compat::Arithmetic(function.FunctionName(), bound_children);
 	}
 	if (function.IsOperator() || function.GetQualifiedName().Path().size() == 1) {
+		if (!function.IsOperator() && function.FunctionName().StartsWith("regexp_") &&
+		    func.ParentCatalog().IsSystemCatalog()) {
+			// Leave named calls to normal overload resolution, which can reorder arguments.
+			const auto &arguments = function.GetArguments();
+			if (std::none_of(arguments.begin(), arguments.end(),
+			                 [](const FunctionArgument &arg) { return arg.HasName(); })) {
+				auto regex = oracle_compat::RegexpFunction(context, function.FunctionName(), bound_children);
+				if (regex) {
+					FunctionBinder regex_binder(binder);
+					return BindResult(regex_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(regex),
+					                                                  std::move(bound_children), false, &binder,
+					                                                  Identifier(), function.GetQueryLocation()));
+				}
+			}
+		}
 		if (!function.IsOperator() && bound_children.size() == 2 &&
 		    (function.FunctionName() == "add_months" || function.FunctionName() == "months_between" ||
 		     function.FunctionName() == "next_day")) {
