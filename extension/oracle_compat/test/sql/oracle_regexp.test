@@ -1,0 +1,144 @@
+# name: extension/oracle_compat/test/sql/oracle_regexp.test
+# description: Oracle REGEXP_COUNT positions, matching options, dynamic patterns and NULLs
+# group: [oracle_compat]
+
+require oracle_compat
+
+query IIII
+SELECT REGEXP_COUNT('a,b,,c,', ','), REGEXP_COUNT('aaa', 'aa'),
+       REGEXP_COUNT('A17 B23 C9', '([A-Z])([0-9]{2})'), REGEXP_COUNT('abc', '[0-9]+') FROM dual;
+----
+4	1	2	0
+
+query IIII
+SELECT REGEXP_COUNT('abcabcabc', 'abc', 2), REGEXP_COUNT('abc', 'c', 3),
+       REGEXP_COUNT('abc', 'a', 4), REGEXP_COUNT('가🙂나가', '가', 3);
+----
+2	1	0	1
+
+query IIII
+SELECT REGEXP_COUNT('가🙂나가', '.', 3), REGEXP_COUNT('가🙂나가', '.', 5),
+       REGEXP_COUNT('가,나,다', ',', 3), REGEXP_COUNT('가,나,다', ',', 5);
+----
+2	0	1	0
+
+query IIII
+SELECT REGEXP_COUNT('aAbBAa', 'a', 1, 'i'), REGEXP_COUNT('aAbBAa', 'a', 1, 'ic'),
+       REGEXP_COUNT('aAbBAa', 'a', 1, 'ci'), REGEXP_COUNT('aAbBAa', 'a', 1, NULL);
+----
+4	2	4	2
+
+query IIIII
+SELECT REGEXP_COUNT(s, '^a', 1, 'i'), REGEXP_COUNT(s, '^a', 1, 'im'),
+       REGEXP_COUNT(s, 'b$', 1, 'm'), REGEXP_COUNT(s, '.'), REGEXP_COUNT(s, '.', 1, 'n')
+FROM (SELECT 'ab' || chr(10) || 'Ab' AS s) t;
+----
+1	2	2	4	5
+
+query IIII
+SELECT REGEXP_COUNT('AbAb', 'a b', 1, 'ix'), REGEXP_COUNT('a  b', '[ ]', 1, 'x'),
+       REGEXP_COUNT('a a', 'a\ a', 1, 'x'), REGEXP_COUNT('1 2', '[[:digit:] ]', 1, 'x');
+----
+2	2	1	3
+
+# Empty matches advance by one code point and anchors are relative to the complete input.
+query IIII
+SELECT REGEXP_COUNT('한글', 'z*'), REGEXP_COUNT('가나다', '^|$'),
+       REGEXP_COUNT('aaaa', '^a'), REGEXP_COUNT('aaaa', '^a', 2);
+----
+3	2	1	0
+
+query IIIII
+SELECT REGEXP_COUNT(NULL, 'a'), REGEXP_COUNT('abc', NULL), REGEXP_COUNT('abc', 'a', NULL),
+       REGEXP_COUNT('', '.'), REGEXP_COUNT('abc', '');
+----
+NULL	NULL	NULL	NULL	NULL
+
+query IIII
+SELECT REGEXP_COUNT(s, p), REGEXP_COUNT(s, p, pos), REGEXP_COUNT(s, p, pos, flags),
+       REGEXP_COUNT(s, 'a', pos, 'i')
+FROM (VALUES (1, 'AaAa', 'a', 2, 'i'), (2, 'x12y34', '[0-9]+', 3, NULL),
+             (3, 'a,a', ',', 3, 'c'), (4, NULL, '.', 1, 'i'), (5, 'abc', NULL, 1, 'i'),
+             (6, 'aa', 'a', NULL, 'i')) t(id,s,p,pos,flags)
+ORDER BY id;
+----
+2	2	3	3
+2	2	2	0
+1	0	0	1
+NULL	NULL	NULL	NULL
+NULL	NULL	NULL	1
+2	NULL	NULL	NULL
+
+query II
+SELECT sum(REGEXP_COUNT(s, ',')), sum(REGEXP_COUNT(s, p, 1, 'i'))
+FROM (SELECT IF(i%3=0, NULL, 'a,A,a') s, IF(i%2=0, 'a', ',') p FROM range(6000) t(i)) rows_to_count;
+----
+8000	10000
+
+statement ok
+PREPARE count_text AS SELECT REGEXP_COUNT(?, ?, ?, ?);
+
+query I
+EXECUTE count_text('aA1a', 'a', 1, 'i');
+----
+3
+
+query I
+EXECUTE count_text('aA1a', '[0-9]', 2, 'c');
+----
+1
+
+query I
+SELECT REGEXP_COUNT(repeat('a',512), repeat('a',512));
+----
+1
+
+statement error
+SELECT REGEXP_COUNT('a', repeat('가',171));
+----
+exceeds 512 bytes
+
+statement error
+SELECT REGEXP_COUNT('abc', 'a', 0);
+----
+positive integer
+
+statement error
+SELECT REGEXP_COUNT('abc', 'a', -1);
+----
+positive integer
+
+statement error
+SELECT REGEXP_COUNT('abc', 'a', 1.5);
+----
+positive integer
+
+statement error
+SELECT REGEXP_COUNT('abc', 'a', 1, 'g');
+----
+Invalid REGEXP_COUNT match parameter
+
+statement error
+SELECT REGEXP_COUNT('abc', '[');
+----
+Invalid REGEXP_COUNT pattern
+
+statement error
+SELECT REGEXP_COUNT('aa', '(a)\1');
+----
+Invalid REGEXP_COUNT pattern
+
+statement error
+SELECT REGEXP_COUNT('aaa', '(?=a)');
+----
+Invalid REGEXP_COUNT pattern
+
+statement error
+SELECT REGEXP_COUNT('가', '\C');
+----
+does not support byte matching
+
+query II
+SELECT TRY(REGEXP_COUNT('abc', '[')), TRY(REGEXP_COUNT('abc','a',0));
+----
+NULL	NULL

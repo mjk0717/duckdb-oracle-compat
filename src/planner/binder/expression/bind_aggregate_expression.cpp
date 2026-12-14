@@ -16,6 +16,9 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/main/settings.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/planner/oracle_cast.hpp"
+#endif
 
 namespace duckdb {
 
@@ -238,6 +241,12 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	if (aggr.Filter()) {
 		bound_filter = BoundCastExpression::AddCastToType(context, std::move(bound_filter_child), LogicalType::BOOLEAN);
+#ifdef DUCKDB_ORACLE_COMPAT
+		if (bound_filter->GetExpressionType() == ExpressionType::CONJUNCTION_OR &&
+		    aggr.FunctionName() == "count_star") {
+			oracle_compat::SimplifyCumeDistFilter(bound_filter);
+		}
+#endif
 	}
 
 	// all children bound successfully - collect them (with their explicit names, if any) into the full argument list.

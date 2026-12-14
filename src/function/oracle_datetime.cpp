@@ -1,3 +1,4 @@
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/timestamp.hpp"
@@ -7,6 +8,7 @@
 #include "duckdb/function/built_in_functions.hpp"
 
 #include <cmath>
+#include <type_traits>
 
 namespace duckdb {
 namespace oracle_compat {
@@ -43,11 +45,12 @@ int64_t Seconds(timestamp_tz_t value) {
 	return FloorDiv(value.value, SECOND);
 }
 
+// Proleptic Gregorian bounds in seconds, 4712 BC through AD 9999.
+constexpr int64_t ORACLE_DATE_START = -210831897600LL;
+constexpr int64_t ORACLE_DATE_END = 253402300800LL;
+
 bool ValidDate(int64_t seconds) {
-	// Inclusive proleptic Gregorian bounds, 4712 BC through AD 9999.
-	constexpr int64_t low = -210831897600LL;
-	constexpr int64_t high = 253402300800LL;
-	return seconds >= low && seconds < high;
+	return seconds >= ORACLE_DATE_START && seconds < ORACLE_DATE_END;
 }
 
 timestamp_sec_t CheckedDate(int64_t seconds) {
@@ -342,6 +345,89 @@ void NextDay(DataChunk &args, ExpressionState &, Vector &result) {
 	    [](timestamp_t input, string_t day) { return AfterWeekday(input, Weekday(day)); });
 }
 
+void CheckTimestampRange(date_t date) {
+	constexpr auto max_days = NumericLimits<int64_t>::Maximum() / Interval::MICROS_PER_DAY;
+	if ((date.days < -max_days || date.days > max_days) && date.IsFinite()) {
+		throw ConversionException(CastExceptionText<date_t, timestamp_t>(date));
+	}
+}
+
+// Native DATE casts can fail even on rows skipped by the binary executor due to a NULL on the other side.
+void CheckMaskedDateCasts(const Vector &left, const Vector &right) {
+	const auto lhs = left.Values<date_t>();
+	const auto rhs = right.Values<date_t>();
+	if (!lhs.CanHaveNull() && !rhs.CanHaveNull()) {
+		return;
+	}
+	for (idx_t i = 0; i < lhs.size(); i++) {
+		const auto a = lhs[i];
+		const auto b = rhs[i];
+		if (a.IsValid() != b.IsValid()) {
+			CheckTimestampRange(a.IsValid() ? a.GetValue() : b.GetValue());
+		}
+	}
+}
+
+date_t CheckedMonthDate(date_t date) {
+	if (date.days < ORACLE_DATE_START / DAY || date.days >= ORACLE_DATE_END / DAY) {
+		CheckTimestampRange(date);
+		throw OutOfRangeException("Oracle DATE outside the supported calendar range");
+	}
+	return date;
+}
+
+date_t CheckedMonthDate(timestamp_t input) {
+	return DayOf(CheckedDate(Seconds(input)).value);
+}
+
+template <class T>
+int32_t MonthIndex(T input) {
+	int32_t year, month, day;
+	Date::Convert(CheckedMonthDate(input), year, month, day);
+	return year * Interval::MONTHS_PER_YEAR + month;
+}
+
+interval_t CheckedMonthInterval(int32_t months, int64_t limit) {
+	if (std::abs(months) / Interval::MONTHS_PER_YEAR >= limit) {
+		throw OutOfRangeException("Interval year precision exceeded");
+	}
+	return {months, 0, 0};
+}
+
+template <class T>
+void YearMonthDifference(const Vector &left, const Vector &right, Vector &result, int64_t limit) {
+	const bool left_constant = left.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	const bool right_constant = right.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	if (left_constant != right_constant) {
+		const auto &values = left_constant ? right : left;
+		const auto &base = left_constant ? left : right;
+		if constexpr (std::is_same<T, date_t>::value) {
+			if (base.size() && !ConstantVector::IsNull(base)) {
+				CheckTimestampRange(base.Values<date_t>()[0].GetValue());
+			}
+		}
+		// Defer Oracle calendar validation and month extraction until the first non-NULL pair.
+		optional<int32_t> base_month;
+		BinaryExecutor::Execute<T, T, interval_t>(values, base, result, [&](T value, T origin) {
+			if (!base_month) {
+				base_month = MonthIndex(origin);
+			}
+			const auto months = MonthIndex(value) - *base_month;
+			return CheckedMonthInterval(left_constant ? -months : months, limit);
+		});
+		return;
+	}
+	if constexpr (std::is_same<T, date_t>::value) {
+		if (!left_constant) {
+			CheckMaskedDateCasts(left, right);
+		}
+	}
+	BinaryExecutor::Execute<T, T, interval_t>(left, right, result, [&](T a, T b) {
+		const auto left_month = MonthIndex(a);
+		return CheckedMonthInterval(left_month - MonthIndex(b), limit);
+	});
+}
+
 // A qualified datetime difference is an interval, even for two Oracle DATE operands.
 template <bool YM, class T>
 void QualifiedDifference(DataChunk &args, ExpressionState &, Vector &result) {
@@ -355,27 +441,23 @@ void QualifiedDifference(DataChunk &args, ExpressionState &, Vector &result) {
 	const auto scale = args.data[3].Values<int32_t>()[0].GetValue();
 	if (leading < 0 || leading > 9 || scale < 0 || scale > 6)
 		throw InvalidInputException("Invalid interval precision");
-	auto limit = powers[leading];
-	auto quantum = powers[6 - scale];
-	BinaryExecutor::Execute<T, T, interval_t>(args.data[0], args.data[1], result, [&](T a, T b) -> interval_t {
-		const auto left = CheckedDate(Seconds(a)).value;
-		const auto right = CheckedDate(Seconds(b)).value;
-		if constexpr (YM) {
-			int32_t y1, m1, d1, y2, m2, d2;
-			Date::Convert(DayOf(left), y1, m1, d1);
-			Date::Convert(DayOf(right), y2, m2, d2);
-			const auto months = (y1 - y2) * 12 + m1 - m2;
-			if (std::abs(months) / 12 >= limit)
-				throw OutOfRangeException("Interval year precision exceeded");
-			return {months, 0, 0};
-		}
-		const auto delta = a.value - b.value;
-		const auto rounded = ((delta + (delta < 0 ? -quantum / 2 : quantum / 2)) / quantum) * quantum;
-		const auto days = rounded / Interval::MICROS_PER_DAY;
-		if (std::abs(days) >= limit)
-			throw OutOfRangeException("Interval day precision exceeded");
-		return {0, NumericCast<int32_t>(days), rounded % Interval::MICROS_PER_DAY};
-	});
+	const auto limit = powers[leading];
+	if constexpr (YM) {
+		YearMonthDifference<T>(args.data[0], args.data[1], result, limit);
+	} else {
+		const auto quantum = powers[6 - scale];
+		BinaryExecutor::Execute<T, T, interval_t>(args.data[0], args.data[1], result, [&](T a, T b) -> interval_t {
+			CheckedDate(Seconds(a));
+			CheckedDate(Seconds(b));
+			const auto delta = a.value - b.value;
+			const auto rounded = ((delta + (delta < 0 ? -quantum / 2 : quantum / 2)) / quantum) * quantum;
+			const auto days = rounded / Interval::MICROS_PER_DAY;
+			if (std::abs(days) >= limit) {
+				throw OutOfRangeException("Interval day precision exceeded");
+			}
+			return {0, NumericCast<int32_t>(days), rounded % Interval::MICROS_PER_DAY};
+		});
+	}
 }
 
 void Add(ScalarFunctionSet &set, vector<LogicalType> types, LogicalType output, scalar_function_t fn) {
@@ -452,6 +534,8 @@ void RegisterDateTime(BuiltinFunctions &loader) {
 	const vector<LogicalType> diff_types = {LogicalType::TIMESTAMP, LogicalType::TIMESTAMP, LogicalType::INTEGER,
 	                                        LogicalType::INTEGER};
 	reg("__ora_between_ym", diff_types, LogicalType::INTERVAL, QualifiedDifference<true, timestamp_t>);
+	reg("__ora_between_dates_ym", {LogicalType::DATE, LogicalType::DATE, LogicalType::INTEGER, LogicalType::INTEGER},
+	    LogicalType::INTERVAL, QualifiedDifference<true, date_t>);
 	reg("__ora_between_ds", diff_types, LogicalType::INTERVAL, QualifiedDifference<false, timestamp_t>);
 	reg("__ora_between_instants",
 	    {LogicalType::TIMESTAMP_TZ, LogicalType::TIMESTAMP_TZ, LogicalType::INTEGER, LogicalType::INTEGER},

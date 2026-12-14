@@ -81,6 +81,19 @@ Hierarchy execution materializes the input once and tracks a list of row identif
 
 Bare `NUMBER` has no single fixed scale, and precision 19 through 38 would use 128-bit storage. Both forms are rejected. Calculations on supported columns may still widen under DuckDB's normal arithmetic rules.
 
+## REGEXP_COUNT
+
+`REGEXP_COUNT(source_char, pattern [, position [, match_param]])` returns a `BIGINT` count of non-overlapping matches. The optional positive integer position starts at 1 and counts Unicode code points. No matches or a position past the input return zero. A NULL or empty source or pattern, or a NULL position, returns NULL. A NULL match parameter uses the defaults.
+
+```sql
+SELECT REGEXP_COUNT('a,b,,c', ',') FROM dual;               -- 3
+SELECT REGEXP_COUNT('서울A 서울a', 'a', 4, 'i') FROM dual;  -- 1
+```
+
+The [Oracle match parameters](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/REGEXP_COUNT.html) are `i` and `c` for case sensitivity (last wins), `n` for dots matching newlines, `m` for line anchors and `x` for ignoring unescaped pattern whitespace outside character classes. The default is case-sensitive. Patterns are limited to 512 UTF-8 bytes.
+
+Matching uses DuckDB's RE2 engine. Backreferences, lookaround and byte-level `\C` are unsupported. Oracle session collation and linguistic matching are not emulated. Each execution thread reuses up to four pattern and option combinations per expression. Counting does not materialize a list of matches.
+
 ## Analytics and reporting
 
 The following queries use the same small sales table. A store can have multiple sales on its last day. The first query sums all those sales, then compares a store's total for the entire period with the total across all stores.
@@ -224,6 +237,8 @@ See the [DuckDB CSV reader options](https://duckdb.org/docs/data/csv/overview) a
 ## Verify
 
 The [30-million-row comparison in Korean](benchmark/BENCHMARK_30M.ko.md) covers the baseline and compatibility shells, including the complete [SQL pairs and timings](benchmark/scale30m.csv). See [scale30m.py](benchmark/scale30m.py) for data generation and replication.
+
+The [updated 171-case report](benchmark/BENCHMARK_30M_RERUN.ko.md) includes 23 join comparisons across up to seven tables of 30 million rows each, including range joins. Run `python -X utf8 extension/oracle_compat/benchmark/scale30m.py --joins --check` to verify results on a temporary database with 30,000 rows per table. Both suites discard one full run per side. Fresh measurements live under `build/oracle/scale30m/warm1/` and `build/oracle/scale30m/joins/warm1/`.
 
 Run from the repository root after building the compatibility shell.
 

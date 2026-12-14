@@ -12,8 +12,10 @@ from pathlib import Path
 N = 30_000_000
 BASE = Path("build/oracle/duckdb-baseline.exe")
 CURRENT = Path("build/oracle/duckdb.exe")
-OUT = Path("build/oracle/scale30m")
-DB = OUT / "facts.duckdb"
+DATA_DIR = Path("build/oracle/scale30m")
+DB = DATA_DIR / "facts.duckdb"
+# Keep measurements made before the full H02 warm-up out of resumptions and exports.
+OUT = DATA_DIR / "warm1"
 SETTINGS = """
 SET threads=8;
 SET memory_limit='6GB';
@@ -44,30 +46,34 @@ CREATE TABLE org AS SELECT id, IF(j=0,NULL,id-j+(j-1)//3) AS mgr,
     c AS nm FROM (SELECT id,(id-1)%10 AS j,c FROM f);
 CREATE VIEW file_rows AS SELECT id,CASE WHEN id%11=0 THEN NULL WHEN id%7=0 THEN ''
    WHEN id%5=0 THEN ' ' ELSE c END AS txt FROM f;
-COPY file_rows TO '{OUT}/text.csv' (FORMAT CSV, HEADER, FORCE_QUOTE (txt));
-COPY file_rows TO '{OUT}/text.parquet' (FORMAT PARQUET, COMPRESSION SNAPPY);
+COPY file_rows TO '{DATA_DIR}/text.csv' (FORMAT CSV, HEADER, FORCE_QUOTE (txt));
+COPY file_rows TO '{DATA_DIR}/text.parquet' (FORMAT PARQUET, COMPRESSION SNAPPY);
 CHECKPOINT;
 """
 
 
-def cli(shell, sql, create=False, timeout=900):
+def cli(shell, sql, create=False, timeout=900, db=None):
     command = [str(shell), "-no-init", "-no-agent", "-batch", "-csv", "-noheader", "-bail"]
     if not create:
         command += ["-readonly"]
     return subprocess.run(
-        command + [str(DB)], input=SETTINGS + sql + "\n", encoding="utf8", capture_output=True, timeout=timeout
+        command + [str(db or DB)], input=SETTINGS + sql + "\n", encoding="utf8", capture_output=True, timeout=timeout
     )
 
 
-def create_data():
-    OUT.mkdir(exist_ok=True, parents=True)
+def create_database(sql):
+    DB.parent.mkdir(exist_ok=True, parents=True)
     if DB.exists():
-        raise FileExistsError(f"Use the existing data in {OUT} or choose a fresh output directory")
+        raise FileExistsError(f"Use the existing data in {DB.parent} or choose a fresh output directory")
     started = time.perf_counter()
-    result = cli(BASE, CREATE, True)
+    result = cli(BASE, sql, True)
     if result.returncode:
         raise RuntimeError(result.stderr)
     print(f"Generated in {time.perf_counter()-started:.2f} s", flush=True)
+
+
+def create_data():
+    create_database(CREATE)
     check = cli(
         BASE,
         "SELECT count(*),min(id),max(id),sum(id),count(x),count(s) FROM f; SELECT count(*),count(*)-count(mgr) FROM org; SELECT count(*),count(txt),countif(strlen(txt)=0),countif(txt=' ') FROM file_rows;",
@@ -204,9 +210,9 @@ pair(
 )
 for k, source in enumerate(
     [
-        f"read_parquet('{OUT}/text.parquet')",
-        f"read_csv('{OUT}/text.csv', header=true,columns={{'id':'INTEGER','txt':'VARCHAR'}})",
-        f"read_csv('{OUT}/text.csv', header=true,columns={{'id':'INTEGER','txt':'VARCHAR'}},allow_quoted_nulls=false)",
+        f"read_parquet('{DATA_DIR}/text.parquet')",
+        f"read_csv('{DATA_DIR}/text.csv', header=true,columns={{'id':'INTEGER','txt':'VARCHAR'}})",
+        f"read_csv('{DATA_DIR}/text.csv', header=true,columns={{'id':'INTEGER','txt':'VARCHAR'}},allow_quoted_nulls=false)",
     ]
 ):
     pair(
@@ -217,7 +223,7 @@ for k, source in enumerate(
 pair(
     "F04",
     "Parquet · 명시적 NULL 정규화",
-    f"SELECT sum(id),count(CASE WHEN strlen(txt)=0 THEN NULL ELSE txt END) FROM read_parquet('{OUT}/text.parquet')",
+    f"SELECT sum(id),count(CASE WHEN strlen(txt)=0 THEN NULL ELSE txt END) FROM read_parquet('{DATA_DIR}/text.parquet')",
 )
 
 
@@ -552,7 +558,7 @@ for k, (ext, fmt) in enumerate([("csv", "CSV, HEADER"), ("parquet", "PARQUET")])
 
     def load_and_check(t):
         return f"""CREATE OR REPLACE TEMP TABLE staging(id INTEGER,txt {t});
-        COPY staging FROM '{OUT}/text.{ext}' (FORMAT {fmt});
+        COPY staging FROM '{DATA_DIR}/text.{ext}' (FORMAT {fmt});
         SELECT count(*),count(txt),countif(strlen(txt)=0),countif(txt=' ') FROM staging"""
 
     pair(f"F{k+5:02}", "COPY FROM " + ext.upper(), load_and_check("VARCHAR"), load_and_check("VARCHAR2(64)"))
@@ -560,35 +566,13 @@ pair(
     "F07",
     "INSERT · 파일 정규화",
     f"""CREATE OR REPLACE TEMP TABLE staging(id INTEGER,txt VARCHAR);
-INSERT INTO staging SELECT id,CASE WHEN strlen(txt)=0 THEN NULL ELSE txt END FROM read_parquet('{OUT}/text.parquet');
+INSERT INTO staging SELECT id,CASE WHEN strlen(txt)=0 THEN NULL ELSE txt END FROM read_parquet('{DATA_DIR}/text.parquet');
 SELECT count(*),count(txt),countif(strlen(txt)=0),countif(txt=' ') FROM staging""",
 )
 
 
 def block(query, i):
     return query.replace("@LO@", str(i * 1000000 + 1)).replace("@HI@", str((i + 1) * 1000000))
-
-
-def run_blocks(shell, query):
-    sql = block(query, 0) + ";\n.timer on 9\n" + ";\n".join(block(query, i) for i in range(30)) + ";\n"
-    r = cli(shell, sql)
-    if r.returncode:
-        raise RuntimeError(r.stderr)
-    times = []
-    rows = []
-    for line in r.stdout.splitlines():
-        if line.startswith("Run Time"):
-            times.append(round(float(line.split()[4]) * 1000, 6))
-        elif line.strip():
-            rows.append(line.strip())
-    if (
-        len(times) != 30
-        or len(rows) != 31
-        or rows[0] != rows[1]
-        or not all(x.startswith("1000000,700000,100000,") for x in rows)
-    ):
-        raise RuntimeError(f"Invalid batch results: {rows[:2]}, times: {times[:3]}")
-    return rows[1:], [round(sum(times), 6)]
 
 
 pair(
@@ -671,6 +655,7 @@ hashed(
 
 
 def profile(pattern):
+    OUT.mkdir(exist_ok=True, parents=True)
     for key, (name, a, b, scope) in CASES.items():
         if not re.fullmatch(pattern, key):
             continue
@@ -724,6 +709,7 @@ def export_csv():
                 "order",
                 "before_version",
                 "after_version",
+                "warmup_runs_per_side",
                 "before_ms",
                 "after_ms",
                 "change_pct",
@@ -741,6 +727,8 @@ def export_csv():
                 raise ValueError(f"Missing measurements for {key}")
             for p in files:
                 data = json.loads(p.read_text(encoding="utf8"))
+                if data.get("warmup_runs_per_side") != 1:
+                    raise ValueError(f"Missing full warm-up for {p}")
                 if data['sql'] != [a, b]:
                     raise ValueError(f"SQL changed since {p}")
                 if expected is not None and expected != data['result']:
@@ -757,6 +745,7 @@ def export_csv():
                         trial,
                         "AB" if data["order"][0] == 0 else "BA",
                         *data["shell"],
+                        data["warmup_runs_per_side"],
                         round(t0, 5),
                         round(t1, 5),
                         round(100 * (t1 / t0 - 1), 3),
@@ -770,11 +759,19 @@ def export_csv():
 
 
 def measure(shell, query, reps):
+    # Run one complete workload in this connection before enabling the CLI timer.
+    # PREPARE is setup. COPY/INSERT include staging and verification in every run.
+    setup = ""
+    sample = query.rstrip() + ";\n"
+    batch_count = 1
     if "@LO@" in query:
-        return run_blocks(shell, query)
-    one = query.rstrip() + ";\n"
-    repeat = one.split(";\n", 1)[1] if one.startswith("PREPARE ") else one
-    run = cli(shell, one + ".timer on 9\n" + repeat * reps)
+        batch_count = N // 1_000_000
+        sample = "".join(block(query, i) + ";\n" for i in range(batch_count))
+    elif sample.startswith("PREPARE "):
+        prepare, sample = sample.split(";\n", 1)
+        setup = prepare + ";\n"
+    statements = 3 if "TEMP TABLE staging" in query else batch_count
+    run = cli(shell, setup + sample + ".timer on 9\n" + sample * reps)
     if run.returncode:
         raise RuntimeError((run.stderr or run.stdout)[-1200:])
     times = []
@@ -785,18 +782,24 @@ def measure(shell, query, reps):
             times.append(round(float(m[1]) * 1000, 6))
         elif line.strip():
             rows.append(line.strip())
-    if "TEMP TABLE staging" in query:
-        times = [sum(times[i : i + 3]) for i in range(0, len(times), 3)]
-    if len(times) != reps or len(rows) != reps + 1 or len(set(rows)) != 1:
-        raise RuntimeError(f"Unstable result {rows[:5]}, timers={times}, stderr={run.stderr[:200]}")
-    return rows[0], times
+    if len(times) != reps * statements or len(rows) != (reps + 1) * batch_count:
+        raise RuntimeError(f"Unexpected output: {len(rows)} rows, {len(times)} timers, stderr={run.stderr[:200]}")
+    measured = rows[batch_count:]
+    first = measured[:batch_count]
+    if measured != first * reps:
+        raise RuntimeError(f"Unstable measured results: {measured[:5]}")
+    if batch_count > 1 and not all(x.startswith("1000000,700000,100000,") for x in first):
+        raise RuntimeError(f"Invalid batch results: {first[:2]}")
+    samples = [round(sum(times[i : i + statements]), 6) for i in range(0, len(times), statements)]
+    return (first if batch_count > 1 else first[0]), samples
 
 
 def version(shell):
     return subprocess.check_output([str(shell), "-no-agent", "-no-init", "-version"], encoding="utf8").strip()
 
 
-def run_cases(pattern, trial, reps, same):
+def run_cases(pattern, trial, reps, same, validate=None):
+    OUT.mkdir(exist_ok=True, parents=True)
     sides = [CURRENT if same else BASE, CURRENT]
     versions = list(map(version, sides))
     print(versions, flush=True)
@@ -811,7 +814,8 @@ def run_cases(pattern, trial, reps, same):
             if (
                 old["sql"] == pair_sql
                 and old["shell"] == versions
-                and len(old["ms"][0]) == (1 if key == "H02" else reps)
+                and old.get("warmup_runs_per_side") == 1
+                and all(len(samples) == reps for samples in old["ms"])
             ):
                 continue
         order = [0, 1] if (int(key[1:]) + trial) % 2 == 0 else [1, 0]
@@ -823,6 +827,8 @@ def run_cases(pattern, trial, reps, same):
                 results[side], timings[side] = measure(sides[side], pair_sql[side], reps)
             if results[0] != results[1]:
                 raise RuntimeError(f"Different outputs: {results}")
+            if validate:
+                validate(key, results[0], N)
             stats = [statistics.median(v) for v in timings]
             rec = dict(
                 case=key,
@@ -831,6 +837,7 @@ def run_cases(pattern, trial, reps, same):
                 shell=versions,
                 sql=pair_sql,
                 order=order,
+                warmup_runs_per_side=1,
                 result=results[0],
                 ms=timings,
             )
@@ -845,23 +852,41 @@ def run_cases(pattern, trial, reps, same):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--joins", action="store_true", help="Use the separate J08-J30 join suite and its own database")
+    parser.add_argument(
+        "--check", action="store_true", help="Check --joins SQL on a temporary small fixture without timing"
+    )
     parser.add_argument("--create", action="store_true")
     parser.add_argument("--cases", default=".*", help="Full-match regex of case IDs")
     parser.add_argument("--trial", default=1, type=int)
-    parser.add_argument("--reps", default=3, type=int)
+    parser.add_argument("--reps", default=3, type=int, help="Measured runs per side after one discarded full run")
     parser.add_argument("--same", action="store_true", help="Use the candidate shell for both sides")
     parser.add_argument("--profile", action="store_true", help="Record an additional JSON profile, not a timed sample")
     parser.add_argument("--export", action="store_true", help="Write checked pairs and raw samples as CSV")
     args = parser.parse_args()
+    if args.check and (not args.joins or args.create or args.export or args.profile or args.same):
+        parser.error("Use --joins --check on its own or with --cases")
+    if args.joins:
+        import scale30m_joins as joins
+
+        DB = DATA_DIR / "joins" / "joins.duckdb"
+        OUT = DB.parent / "warm1"
+        CASES.clear()
+        joins.register(pair)
     if args.reps < 1 or args.trial < 1:
         parser.error("Use positive integer repetitions and trial numbers")
     if not any(re.fullmatch(args.cases, key) for key in CASES):
         parser.error("No matching case IDs")
-    if args.create:
+    if args.check:
+        joins.check(cli, BASE, CURRENT, {k: v for k, v in CASES.items() if re.fullmatch(args.cases, k)})
+    elif args.create and args.joins:
+        create_database(joins.fixture(N))
+        joins.validate_fixture(cli, BASE, N)
+    elif args.create:
         create_data()
     elif args.profile:
         profile(args.cases)
     elif args.export:
         export_csv()
     else:
-        run_cases(args.cases, args.trial, args.reps, args.same)
+        run_cases(args.cases, args.trial, args.reps, args.same, joins.validate_result if args.joins else None)

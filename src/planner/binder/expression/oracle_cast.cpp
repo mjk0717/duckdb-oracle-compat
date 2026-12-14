@@ -4,7 +4,10 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/literal.hpp"
+#include "duckdb/parser/oracle_interval.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
@@ -110,6 +113,50 @@ void NumericComparison(unique_ptr<Expression> &left, unique_ptr<Expression> &rig
 	}
 }
 
+// HypotheticalRank emits this two-term COUNT filter for a single key with NULLS LAST.
+// Wait until binding to check the key type and the casts chosen for both comparisons.
+void SimplifyCumeDistFilter(unique_ptr<Expression> &filter) {
+	using E = ExpressionType;
+	using Comparison = BoundComparisonExpression;
+	auto &terms = filter->Cast<BoundConjunctionExpression>().GetChildrenMutable();
+	if (terms.size() != 2 || terms[1]->GetExpressionType() != E::COMPARE_NOT_DISTINCT_FROM) {
+		return;
+	}
+	const auto op = terms[0]->GetExpressionType();
+	if (op != E::COMPARE_LESSTHAN && op != E::COMPARE_GREATERTHAN) {
+		return;
+	}
+	auto &order = terms[0]->Cast<BoundFunctionExpression>();
+	const auto &peer = terms[1]->Cast<BoundFunctionExpression>();
+	const auto &key = Comparison::Left(order);
+	const auto &target = Comparison::Right(order);
+	if (!key.GetReturnType().IsIntegral() || key.GetReturnType() != target.GetReturnType() || key.IsVolatile() ||
+	    key.HasParameter() || key.HasSubquery() || !key.Equals(Comparison::Left(peer)) ||
+	    !target.Equals(Comparison::Right(peer))) {
+		return;
+	}
+	if (BoundCastExpression::IsCast(key) &&
+	    !BoundCastExpression::SourceType(key.Cast<BoundFunctionExpression>()).IsIntegral()) {
+		return;
+	}
+	// The binder may wrap an integer literal in a cast to the key type. TRY_CAST can produce NULL.
+	if (BoundCastExpression::IsCast(target) && BoundCastExpression::IsTryCast(target.Cast<BoundFunctionExpression>())) {
+		return;
+	}
+	const auto &literal = BoundCastExpression::IsCast(target)
+	                          ? BoundCastExpression::Child(target.Cast<BoundFunctionExpression>())
+	                          : target;
+	if (literal.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT || !literal.GetReturnType().IsIntegral() ||
+	    literal.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+		return;
+	}
+	// A NULL key cannot tie a non-NULL target and is still excluded by FILTER.
+	Comparison::SetType(order,
+	                    op == E::COMPARE_LESSTHAN ? E::COMPARE_LESSTHANOREQUALTO : E::COMPARE_GREATERTHANOREQUALTO);
+	auto inclusive = std::move(terms[0]);
+	filter = std::move(inclusive);
+}
+
 void Arithmetic(const Identifier &name, vector<unique_ptr<Expression>> &args) {
 	if (args.empty() || args.size() > 2 ||
 	    (args.front()->GetReturnType().id() != LogicalTypeId::VARCHAR &&
@@ -189,6 +236,10 @@ const char *TemporalFunction(ClientContext &context, const Identifier &name, boo
 		NumericLiteral(args[0]);
 		return nullptr;
 	}
+	if (!is_operator && args.size() == 4 && name == "__ora_between_ym" && args[0]->GetReturnType().id() == Id::DATE &&
+	    args[1]->GetReturnType().id() == Id::DATE) {
+		return "__ora_between_dates_ym";
+	}
 	if (!is_operator && args.size() == 4 && name == "__ora_between_ds" &&
 	    (args[0]->GetReturnType().id() == Id::TIMESTAMP_TZ || args[1]->GetReturnType().id() == Id::TIMESTAMP_TZ)) {
 		return "__ora_between_instants";
@@ -241,8 +292,24 @@ const char *TemporalFunction(ClientContext &context, const Identifier &name, boo
 		if (args.size() == 2 && left == Id::DATE && name == "add_months") {
 			return "__ora_add_date_months";
 		}
-		if (args.size() == 2 && args[0]->GetReturnType().IsIntegral() && name == "numtodsinterval") {
-			return "__ora_whole_ds";
+		if (args.size() == 2 && args[0]->GetReturnType().IsIntegral()) {
+			if (name == "numtodsinterval") {
+				return "__ora_whole_ds";
+			}
+			if (name == "numtoyminterval" && args[1]->GetReturnType().id() == Id::VARCHAR &&
+			    args[1]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+				const auto &unit = args[1]->Cast<BoundConstantExpression>().GetValue();
+				if (unit.IsNull()) {
+					return nullptr;
+				}
+				auto text = StringValue::Get(unit);
+				StringUtil::Trim(text);
+				const auto field = IntervalField(text);
+				if (field == Field::MONTH || field == Field::YEAR) {
+					args.pop_back();
+					return field == Field::YEAR ? "__ora_whole_years" : "__ora_whole_months";
+				}
+			}
 		}
 		// DuckDB can select a nanosecond overload for second-resolution timestamps. That would
 		// restrict extraction to 1677-2262, far narrower than the Oracle DATE range.

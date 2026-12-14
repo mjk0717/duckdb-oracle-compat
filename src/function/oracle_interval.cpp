@@ -1,15 +1,19 @@
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/parser/oracle_interval.hpp"
 #include "duckdb/function/built_in_functions.hpp"
+#include "duckdb/function/function_set.hpp"
 #include "duckdb/function/scalar_function.hpp"
 
 #include <cmath>
+#include <type_traits>
 
 namespace duckdb {
 namespace oracle_compat {
 namespace {
 constexpr int64_t DAY_MICROS = Interval::MICROS_PER_DAY;
+constexpr int32_t MAX_MONTHS = NumericLimits<int32_t>::Maximum();
 
 interval_t Duration(int64_t days, int64_t micros) {
 	days += micros / DAY_MICROS;
@@ -26,11 +30,45 @@ interval_t Duration(int64_t days, int64_t micros) {
 	return {0, NumericCast<int32_t>(days), micros};
 }
 
+[[noreturn]] void MonthOverflow() {
+	throw OutOfRangeException("Year-month interval exceeds DuckDB month storage");
+}
+
 interval_t YearMonth(double months) {
-	if (!std::isfinite(months) || std::abs(months) > 2147483647) {
-		throw OutOfRangeException("Year-month interval exceeds DuckDB month storage");
+	if (!std::isfinite(months) || std::abs(months) > MAX_MONTHS) {
+		MonthOverflow();
 	}
 	return {static_cast<int32_t>(std::round(months)), 0, 0};
+}
+
+template <int32_t MONTHS_PER_UNIT>
+struct WholeYearMonth {
+	template <class T, class R>
+	static R Operation(T input) {
+		int64_t units;
+		if constexpr (std::is_integral<T>::value && !std::is_same<T, uint64_t>::value) {
+			units = static_cast<int64_t>(input);
+		} else if (!TryCast::Operation(input, units)) {
+			MonthOverflow();
+		}
+		// Check before multiplication and avoid abs(INT64_MIN).
+		constexpr auto limit = MAX_MONTHS / MONTHS_PER_UNIT;
+		if (units < -limit || units > limit) {
+			MonthOverflow();
+		}
+		return {static_cast<int32_t>(units * MONTHS_PER_UNIT), 0, 0};
+	}
+};
+
+template <int32_t MONTHS_PER_UNIT>
+void RegisterWholeYearMonth(BuiltinFunctions &loader, const char *name) {
+	ScalarFunctionSet functions {Identifier(name)};
+	for (const auto &type : LogicalType::Integral()) {
+		auto fn = ScalarFunction::GetScalarUnaryFunctionFixedReturn<interval_t, WholeYearMonth<MONTHS_PER_UNIT>>(type);
+		functions.AddFunction(ScalarFunction(vector<LogicalType> {type}, LogicalType::INTERVAL, std::move(fn)));
+	}
+	functions.SetFallible();
+	loader.AddFunction(std::move(functions));
 }
 
 interval_t DaySecond(double days, double micros) {
@@ -161,6 +199,8 @@ void RegisterIntervals(BuiltinFunctions &loader) {
 	reg("__ora_interval_mul", {LogicalType::INTERVAL, LogicalType::DOUBLE}, Scale<false>);
 	reg("__ora_interval_div", {LogicalType::INTERVAL, LogicalType::DOUBLE}, Scale<true>);
 	reg("numtoyminterval", {LogicalType::DOUBLE, LogicalType::VARCHAR}, NumberToInterval<true>);
+	RegisterWholeYearMonth<1>(loader, "__ora_whole_months");
+	RegisterWholeYearMonth<Interval::MONTHS_PER_YEAR>(loader, "__ora_whole_years");
 	reg("numtodsinterval", {LogicalType::DOUBLE, LogicalType::VARCHAR}, NumberToInterval<false>);
 	reg("__ora_whole_ds", {LogicalType::BIGINT, LogicalType::VARCHAR}, NumberToInterval<false, int64_t>);
 	reg("to_yminterval", {LogicalType::VARCHAR}, TextToInterval<true>);

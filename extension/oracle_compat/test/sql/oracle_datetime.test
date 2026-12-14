@@ -91,6 +91,87 @@ SELECT NUMTODSINTERVAL(1.5,' hour '), NUMTOYMINTERVAL(1.5,'year'),
 ----
 01:30:00	1 year 6 months	-1 day -02:03:04.5	2 years 1 month
 
+# Integer months and years retain their input type. A per-row unit still uses the general conversion.
+query TTT
+SELECT NUMTOYMINTERVAL(n, '  mONth  '), NUMTOYMINTERVAL(n, 'YeAR'), NUMTOYMINTERVAL(n, u)
+FROM (VALUES (0,'month'),(-2,'year'),(13,'month'),(NULL,'year'),(2,NULL)) t(n,u) ORDER BY n NULLS LAST;
+----
+-2 months	-2 years	-2 years
+00:00:00	00:00:00	00:00:00
+2 months	2 years	NULL
+1 year 1 month	13 years	1 year 1 month
+NULL	NULL	NULL
+
+query TT
+EXPLAIN (FORMAT JSON) SELECT NUMTOYMINTERVAL(i, ' month '), NUMTOYMINTERVAL(i, 'YEAR') FROM range(10) t(i);
+----
+physical_plan	<REGEX>:.*__ora_whole_months\(i\).*__ora_whole_years\(i\).*
+
+query TTTTT
+SELECT NUMTOYMINTERVAL(-1::TINYINT,'month'), NUMTOYMINTERVAL(2::SMALLINT,'year'),
+       NUMTOYMINTERVAL(-13::INTEGER,'month'), NUMTOYMINTERVAL(-12::BIGINT,'month'), NUMTOYMINTERVAL(10::HUGEINT,'month');
+----
+-1 month	2 years	-1 year -1 month	-1 year	10 months
+
+query TTTTT
+SELECT NUMTOYMINTERVAL(1::UTINYINT,'year'), NUMTOYMINTERVAL(2::USMALLINT,'year'),
+       NUMTOYMINTERVAL(12::UINTEGER,'year'), NUMTOYMINTERVAL(11::UBIGINT,'year'), NUMTOYMINTERVAL(9::UHUGEINT,'year');
+----
+1 year	2 years	12 years	11 years	9 years
+
+# The month bound is symmetric, including when the input is wider than BIGINT.
+query TTTT
+SELECT NUMTOYMINTERVAL(2147483647,'MONTH'), NUMTOYMINTERVAL(-2147483647,'MONTH'),
+       NUMTOYMINTERVAL(178956970,'YEAR'), NUMTOYMINTERVAL(-178956970,'YEAR');
+----
+178956970 years 7 months	-178956970 years -7 months	178956970 years	-178956970 years
+
+statement error
+SELECT NUMTOYMINTERVAL(-2147483648,'month');
+----
+Year-month interval exceeds DuckDB month storage
+
+statement error
+SELECT NUMTOYMINTERVAL(2147483648,'month');
+----
+Year-month interval exceeds DuckDB month storage
+
+statement error
+SELECT NUMTOYMINTERVAL(-178956971,'year');
+----
+Year-month interval exceeds DuckDB month storage
+
+statement error
+SELECT NUMTOYMINTERVAL(178956971,'year');
+----
+Year-month interval exceeds DuckDB month storage
+
+statement error
+SELECT NUMTOYMINTERVAL(18446744073709551615::UBIGINT,'month');
+----
+Year-month interval exceeds DuckDB month storage
+
+statement error
+SELECT NUMTOYMINTERVAL((-9223372036854775808)::BIGINT,'year');
+----
+Year-month interval exceeds DuckDB month storage
+
+statement error
+SELECT NUMTOYMINTERVAL(18446744073709551616::UHUGEINT,'year');
+----
+Year-month interval exceeds DuckDB month storage
+
+query TTTTT
+SELECT NUMTOYMINTERVAL(0.5,'month'), NUMTOYMINTERVAL(-0.5,'month'), NUMTOYMINTERVAL(0.125,'year'),
+       NUMTOYMINTERVAL(-0.125,'year'), NUMTOYMINTERVAL(1,NULL);
+----
+1 month	-1 month	2 months	-2 months	NULL
+
+statement error
+SELECT NUMTOYMINTERVAL(1,'day');
+----
+Invalid unit for NUMTOYMINTERVAL
+
 query TTT
 SELECT TO_DSINTERVAL('P1DT2H3M4.5S'), TO_YMINTERVAL('-P1Y2M'), TO_DSINTERVAL('P1Y2M3DT4H');
 ----
@@ -122,6 +203,95 @@ SELECT (TIMESTAMP '2024-01-03 01:02:03.3456' - DATE '2024-01-01') DAY(4) TO SECO
        (DATE '2024-01-01' - TO_DATE('2024-01-02 12:34:56')) DAY TO SECOND;
 ----
 2 days 01:02:03.346	1 year 2 months	-1 day -12:34:56
+
+# Calendar month boundaries, both constant positions and two DATE columns.
+query TTTT
+SELECT d, (d - DATE '2024-01-31') YEAR TO MONTH, (DATE '2024-01-31' - d) YEAR TO MONTH,
+       (d - e) YEAR TO MONTH
+FROM (VALUES (DATE '2023-12-31', DATE '2024-01-01'), (DATE '2024-01-01', DATE '2024-01-31'),
+             (DATE '2024-02-29', DATE '2023-12-31'), (DATE '2025-03-01', NULL), (NULL, DATE '2024-01-01')) t(d,e)
+ORDER BY d NULLS LAST;
+----
+2023-12-31	-1 month	1 month	-1 month
+2024-01-01	00:00:00	00:00:00	00:00:00
+2024-02-29	1 month	-1 month	2 months
+2025-03-01	1 year 2 months	-1 year -2 months	NULL
+NULL	NULL	NULL	NULL
+
+query IIII
+WITH dates AS (
+    SELECT IF(i%3=0, NULL, DATE '1960-01-01' + i::INTEGER) d,
+           DATE '1980-04-30' - (i%1300)::INTEGER e FROM range(6000) t(i)
+)
+SELECT count((d - DATE '1970-01-01') YEAR(9) TO MONTH),
+       count(*) FILTER (WHERE (d - DATE '1970-01-01') YEAR(9) TO MONTH IS DISTINCT FROM
+                              to_months(date_diff('month', DATE '1970-01-01', d)::INTEGER)),
+       count(*) FILTER (WHERE (DATE '1970-01-01' - d) YEAR(9) TO MONTH IS DISTINCT FROM
+                              to_months(date_diff('month', d, DATE '1970-01-01')::INTEGER)),
+       count(*) FILTER (WHERE (d - e) YEAR(9) TO MONTH IS DISTINCT FROM
+                              to_months(date_diff('month', e, d)::INTEGER))
+FROM dates;
+----
+4000	0	0	0
+
+query TTT
+SELECT (TIMESTAMP '1970-01-01 00:00:00' - ts) YEAR TO MONTH,
+       (ts - DATE '1970-01-01') YEAR TO MONTH, (DATE '1970-01-01' - ts) YEAR TO MONTH
+FROM (VALUES (TIMESTAMP '1969-12-31 23:59:59.999999'), (TIMESTAMP '1970-02-28 00:00:00'), (NULL)) t(ts)
+ORDER BY ts NULLS LAST;
+----
+1 month	-1 month	1 month
+-1 month	1 month	-1 month
+NULL	NULL	NULL
+
+query TTTT
+SELECT (DATE '9999-12-31' - DATE '4712-01-01 (BC)') YEAR(9) TO MONTH,
+       (DATE '0001-01-01' - DATE '0001-12-31 (BC)') YEAR TO MONTH,
+       (DATE '2020-12-31' - DATE '2011-01-01') YEAR(1) TO MONTH,
+       (DATE '2011-01-01' - DATE '2020-12-31') YEAR(1) TO MONTH;
+----
+14710 years 11 months	1 month	9 years 11 months	-9 years -11 months
+
+# An invalid Oracle calendar date is only evaluated for a non-NULL pair.
+query III
+SELECT count((d - DATE '10000-01-01') YEAR(9) TO MONTH),
+       count((DATE '4713-12-31 (BC)' - d) YEAR(9) TO MONTH),
+       count((d - TIMESTAMP '10000-01-01') YEAR(9) TO MONTH)
+FROM (VALUES (NULL::DATE), (NULL::DATE)) t(d);
+----
+0	0	0
+
+statement error
+SELECT (d - DATE '10000-01-01') YEAR(9) TO MONTH FROM (VALUES (NULL::DATE), (DATE '2024-01-01')) t(d);
+----
+Oracle DATE outside the supported calendar range
+
+statement error
+SELECT (DATE '-infinity' - DATE '2000-01-01') YEAR(9) TO MONTH;
+----
+Oracle DATE outside the supported calendar range
+
+# A DATE outside the native TIMESTAMP range used to fail before NULL propagation across columns.
+statement error
+SELECT (d - DATE '500000-01-01') YEAR(9) TO MONTH FROM (VALUES (NULL::DATE), (NULL::DATE)) t(d);
+----
+can't be cast to the destination type
+
+statement error
+SELECT (d - e) YEAR(9) TO MONTH
+FROM (VALUES (DATE '500000-01-01', NULL::DATE), (DATE '2024-01-01', DATE '2021-11-11')) t(d,e);
+----
+can't be cast to the destination type
+
+statement error
+SELECT (DATE '2010-01-31' - d) YEAR(1) TO MONTH FROM (VALUES (DATE '2019-12-31'), (DATE '2020-01-01')) t(d);
+----
+Interval year precision exceeded
+
+statement error
+SELECT (d - DATE '2000-01-01') YEAR(1) TO MONTH FROM (VALUES (DATE '2009-12-31'), (DATE '2010-01-01')) t(d);
+----
+Interval year precision exceeded
 
 statement error
 SELECT (DATE '2025-01-01' - DATE '2024-01-01') DAY TO SECOND;
