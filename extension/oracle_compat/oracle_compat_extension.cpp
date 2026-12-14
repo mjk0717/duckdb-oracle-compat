@@ -17,6 +17,10 @@ void RegisterOracleRegexp(ExtensionLoader &loader);
 namespace {
 
 LogicalType BindNumber(BindLogicalTypeInput &input) {
+	if (input.modifiers.empty()) {
+		// Match DuckDB's default DECIMAL only when precision and scale are both omitted.
+		return LogicalType::DECIMAL(18, 3);
+	}
 	const auto precision = input.modifiers[0].GetValue().GetValue<int64_t>();
 	const auto scale = input.modifiers[1].GetValue().GetValue<int64_t>();
 	if (precision < 1 || precision > Decimal::MAX_WIDTH_INT64) {
@@ -29,11 +33,12 @@ LogicalType BindNumber(BindLogicalTypeInput &input) {
 }
 
 void RegisterNumber(ExtensionLoader &loader) {
-	// No zero-argument overload: unconstrained NUMBER has no fixed scale.
+	TypeConstructorSet constructors(Identifier("number"));
+	constructors.AddFunction(TypeConstructor(TypeConstructor::Signature(), BindNumber));
+
 	auto signature = TypeConstructor::Signature();
 	signature.AddParameter("precision", LogicalType::BIGINT);
 	signature.AddParameter("scale", LogicalType::BIGINT, Value::BIGINT(0));
-	TypeConstructorSet constructors(Identifier("number"));
 	constructors.AddFunction(TypeConstructor(std::move(signature), BindNumber));
 	loader.RegisterType("number", LogicalTypeId::DECIMAL, std::move(constructors));
 }

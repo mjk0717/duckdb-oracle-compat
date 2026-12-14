@@ -62,8 +62,10 @@ SELECT ROWNUM AS rn, nm FROM (SELECT nm FROM org ORDER BY nm) WHERE ROWNUM <= 3;
 
 | Input | DuckDB representation | Limits |
 | --- | --- | --- |
+| `NUMBER` | `DECIMAL(18,3)` | In the v1.0.1 source, casts and column declarations use DuckDB's default precision and scale. |
 | `NUMBER(p)`, `NUMBER(p,s)` | `DECIMAL(p,s)` | `1 <= p <= 18`, `0 <= s <= p`. Omitted scale defaults to zero. |
-| `VARCHAR2(n)`, `NVARCHAR2(n)` | `VARCHAR` | Positive length required. As with DuckDB `VARCHAR(n)`, the size is not enforced on writes. No BYTE/CHAR qualifiers or national character set conversion. |
+| `VARCHAR2` as a cast target | `VARCHAR` | The v1.0.1 source accepts `'a'::VARCHAR2`, `CAST(42 AS VARCHAR2)` and `TRY_CAST(x AS VARCHAR2)`. Column declarations still require a length. |
+| `VARCHAR2(n)`, `NVARCHAR2(n)` | `VARCHAR` | A supplied length must be positive. As with DuckDB `VARCHAR(n)`, the size is not enforced on writes. No BYTE/CHAR qualifiers or national character set conversion. |
 | `BINARY_FLOAT`, `BINARY_DOUBLE` | `FLOAT`, `DOUBLE` | Native DuckDB floating-point behavior. |
 | `NVL(x, y)` | `COALESCE(x, y)` | Character first operands select a character fallback. Numeric first operands accept numeric text literals. Evaluation short-circuits. |
 | `NVL2(x, y, z)` | `CASE WHEN x IS NOT NULL THEN y ELSE z END` | Applies the same type rule to y and z. |
@@ -81,7 +83,7 @@ Hierarchy execution materializes the input once and tracks a list of row identif
 
 A single-source walk projecting only `LEVEL` and direct `PRIOR` key columns can read these values from the recursive result. It still checks cycles by physical row identity. For a plain walk feeding an order-independent aggregate such as `COUNT(*)` and integer `SUM(id)`, the optimizer can discard the implicit traversal sort through simple column projections and cross products. A limit, a window, an order-sensitive aggregate or an explicit `ORDER SIBLINGS BY` prevents this optimization.
 
-Bare `NUMBER` has no single fixed scale, and precision 19 through 38 would use 128-bit storage. Both forms are rejected. Calculations on supported columns may still widen under DuckDB's normal arithmetic rules.
+Bare `NUMBER` uses a fixed scale in this fork. [Oracle's unconstrained NUMBER](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Data-Types.html) allows varying fractional precision. The fork stores up to 15 integer digits and rounds to three fractional digits. For example, `'123.4567'::NUMBER` yields `123.457`, and `'0.0001'::NUMBER` yields `0.000`. Use an explicit scale for finer amounts. Overflow raises an error in a regular cast and returns NULL in `TRY_CAST`. Explicit `NUMBER` precision above 18 remains unsupported. Calculations may widen under DuckDB's normal arithmetic rules.
 
 ## Regular expressions
 

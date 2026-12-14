@@ -143,10 +143,62 @@ SELECT typeof(0::DECIMAL), typeof(DATE '2026-01-01'), length(NVL('', 'fallback')
 ----
 DECIMAL(18,3)	DATE	8
 
-statement error
-SELECT 1::NUMBER;
+# Omit both modifiers to use the native default. Omitting only the scale still means zero.
+query TTTT
+SELECT typeof(1::NuMbEr), typeof(CAST('1.23' AS NUMBER)), typeof(1::NUMBER(18)), typeof(1::NUMBER(18,5));
 ----
-requires type parameters
+DECIMAL(18,3)	DECIMAL(18,3)	DECIMAL(18,0)	DECIMAL(18,5)
+
+query TTTT
+SELECT '123.4567'::NUMBER, CAST('-0.0005' AS NUMBER), '0.0001'::NUMBER, CAST('999999999999999.999' AS NUMBER);
+----
+123.457	-0.001	0.000	999999999999999.999
+
+query TTTT
+SELECT NULL::NUMBER, ''::NUMBER, TRY_CAST('abc' AS NUMBER), TRY_CAST('1000000000000000' AS NUMBER);
+----
+NULL	NULL	NULL	NULL
+
+statement error
+SELECT '1000000000000000'::NUMBER;
+----
+DECIMAL(18,3)
+
+statement ok
+CREATE TABLE number_defaults(id INTEGER, amount NUMBER, units NUMBER(18), rate NUMBER(18,5));
+
+statement ok
+INSERT INTO number_defaults VALUES (1, '1.23456', 12.34, '1.23456'), (2, NULL, NULL, NULL);
+
+query TTT
+SELECT amount, units, rate FROM number_defaults ORDER BY id;
+----
+1.235	12	1.23456
+NULL	NULL	NULL
+
+query TII
+SELECT column_name, numeric_precision, numeric_scale FROM information_schema.columns
+WHERE table_name = 'number_defaults' AND column_name <> 'id' ORDER BY ordinal_position;
+----
+amount	18	3
+units	18	0
+rate	18	5
+
+query TTT
+SELECT s, TRY_CAST(s AS NUMBER), TRY_CAST(s AS NUMBER)::VARCHAR2
+FROM (VALUES (1, '12.34'), (2, 'oops'), (3, NULL)) data(id,s) ORDER BY id;
+----
+12.34	12.340	12.340
+oops	NULL	NULL
+NULL	NULL	NULL
+
+statement ok
+PREPARE as_number AS SELECT CAST($1 AS NUMBER);
+
+query T
+EXECUTE as_number('5.6789');
+----
+5.679
 
 statement error
 SELECT 1::NUMBER(10, 1, 2);
@@ -188,10 +240,55 @@ SELECT 'abc'::NVARCHAR2(-1);
 ----
 require a positive length
 
+query TTTT
+SELECT 'a'::varchar2, CAST(42 AS VaRcHaR2), TRY_CAST('abc' AS VARCHAR2), typeof(1::VARCHAR2);
+----
+a	42	abc	VARCHAR
+
+query TTTI
+SELECT NULL::VARCHAR2, ''::VARCHAR2, CAST('é🙂' AS VARCHAR2), length(repeat('x', 5000)::VARCHAR2);
+----
+NULL	NULL	é🙂	5000
+
+query IT
+SELECT id, id::VARCHAR2 FROM emp ORDER BY id;
+----
+1	1
+2	2
+
+statement ok
+PREPARE as_text AS SELECT CAST($1 AS VARCHAR2);
+
+query T
+EXECUTE as_text(123);
+----
+123
+
+# Length omission is limited to casts, and a qualified type can still have a different definition.
 statement error
-SELECT 'abc'::VARCHAR2;
+CREATE TABLE missing_length (v VARCHAR2);
 ----
 requires type parameters
+
+statement ok
+CREATE TYPE custom.varchar2 AS INTEGER;
+
+query TT
+SELECT typeof('42'::custom.varchar2), typeof('42'::VARCHAR2);
+----
+INTEGER	VARCHAR
+
+# A local type can shadow the built-in alias even without a schema qualifier.
+statement ok
+CREATE TYPE varchar2 AS INTEGER;
+
+query T
+SELECT typeof('42'::varchar2);
+----
+INTEGER
+
+statement ok
+DROP TYPE varchar2;
 
 statement error
 SELECT NVL(1) FROM dual;
