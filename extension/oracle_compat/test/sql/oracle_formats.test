@@ -57,6 +57,53 @@ SELECT TO_CHAR(DATE '2024-02-01','Day"|"DY"|"dy"|"Month"|"mon'),
 ----
 Thursday |THU|thu|February |feb	Thursday 1ST February 01/02/2024	1/2/2024 00:00:00
 
+# Standalone weekday names, including padding, across the Unix epoch.
+query TTTTT
+SELECT '[' || TO_CHAR(d,'DAY') || ']', TO_CHAR(d,'FMDay'), TO_CHAR(d,'dy'),
+       TO_CHAR(d,'Day','NLS_DATE_LANGUAGE=KOREAN'), TO_CHAR(d,'DY','NLS_DATE_LANGUAGE=KOREAN')
+FROM (SELECT DATE '1969-12-28' + i::INTEGER AS d FROM range(7) t(i)) dates ORDER BY d;
+----
+[SUNDAY   ]	Sunday	sun	일요일	일
+[MONDAY   ]	Monday	mon	월요일	월
+[TUESDAY  ]	Tuesday	tue	화요일	화
+[WEDNESDAY]	Wednesday	wed	수요일	수
+[THURSDAY ]	Thursday	thu	목요일	목
+[FRIDAY   ]	Friday	fri	금요일	금
+[SATURDAY ]	Saturday	sat	토요일	토
+
+query TTTT
+SELECT TO_CHAR(TIMESTAMP_NS '1969-12-31 23:59:59.999999999','DY'),
+       TO_CHAR(TIMESTAMP '1969-12-31 23:59:59.999999','FMday'),
+       TO_CHAR(TIMESTAMP_NS '1970-01-01 00:00:00','Dy'), TO_CHAR(NULL::TIMESTAMP,'Day');
+----
+WED	wednesday	Thu	NULL
+
+query TTTT
+SELECT TO_CHAR(d,'D'), TO_CHAR(d,'YYYY-MM-DD DY'), TO_CHAR(d,'"DAY"'), TO_CHAR(d,'FMFMDay"!"')
+FROM (SELECT DATE '1969-12-28' AS d) dates;
+----
+1	1969-12-28 SUN	DAY	Sunday   !
+
+# Compare standalone and mixed models across multiple vectors, including NULL rows.
+query III
+SELECT count(TO_CHAR(d,'FMDay')),
+       count(*) FILTER (WHERE TO_CHAR(d,'FMDay') IS DISTINCT FROM rtrim(TO_CHAR(d,'FMDay"!"'),'!')),
+       count(*) FILTER (WHERE TO_CHAR(d,'DY','NLS_DATE_LANGUAGE=KOREAN')
+                        IS DISTINCT FROM rtrim(TO_CHAR(d,'DY"!"','NLS_DATE_LANGUAGE=KOREAN'),'!'))
+FROM (SELECT IF(i%3=0, NULL, DATE '1960-01-01' + i::INTEGER) AS d FROM range(6000) t(i)) dates;
+----
+4000	0	0
+
+statement error
+SELECT TO_CHAR(TIMESTAMP 'infinity','DAY');
+----
+Cannot format an infinite Oracle datetime
+
+statement error
+SELECT TO_CHAR(TIMESTAMP_NS '-infinity','DY');
+----
+Cannot format an infinite Oracle datetime
+
 query TTT
 SELECT TO_CHAR(TIMESTAMP '2024-02-29 15:04:05','HH:MI:SS A.M. am SSSSS'),
        TO_DATE('2024-II-29 12:04:05 am','YYYY-RM-DD HH12:MI:SS PM'),
@@ -224,3 +271,15 @@ SELECT TO_DATE('240229','RRRRMMDD')=TO_DATE('240229','RRMMDD'),TO_DATE('20240229
        TO_DATE('20240229','RRRRMMDD'), TO_DATE('27-OCT-1998','DD-MON-YY');
 ----
 true	2024-02-29 00:00:00	2024-02-29 00:00:00	1998-10-27 00:00:00
+
+statement ok
+SET TimeZone='Asia/Seoul';
+
+query TT
+SELECT TO_CHAR(TIMESTAMPTZ '2024-03-02 14:59:59+00','FMDay'),
+       TO_CHAR(TIMESTAMPTZ '2024-03-02 15:00:00+00','FMDay');
+----
+Saturday	Sunday
+
+statement ok
+RESET TimeZone;

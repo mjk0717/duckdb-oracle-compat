@@ -698,19 +698,26 @@ void AppendOrdinal(string &out, int value, const string &token) {
 	}
 }
 
+template <class T>
+date_t SplitFormatDate(T input, int64_t &time) {
+	if (!input.IsFinite()) {
+		throw InvalidInputException("Cannot format an infinite Oracle datetime");
+	}
+	int64_t days;
+	Timestamp::SplitTime(input.value, Interval::SECS_PER_DAY * T::PRECISION, days, time);
+	return date_t(NumericCast<int32_t>(days));
+}
+
 // Fill the result string in place. There is no per-row format dispatch or intermediate string.
 template <class T>
 void PrintFixedDate(Vector &values, Vector &result, idx_t length) {
 	auto &heap = StringVector::GetStringHeap(result);
 	const auto compact = length == 8 || length == 14;
 	UnaryExecutor::Execute<T, string_t>(values, result, [&](T input) {
-		if (!input.IsFinite()) {
-			throw InvalidInputException("Cannot format an infinite Oracle datetime");
-		}
-		int64_t days, time;
-		Timestamp::SplitTime(input.value, Interval::SECS_PER_DAY * T::PRECISION, days, time);
+		int64_t time;
+		const auto date = SplitFormatDate(input, time);
 		int32_t year, month, day;
-		Date::Convert(date_t(NumericCast<int32_t>(days)), year, month, day);
+		Date::Convert(date, year, month, day);
 		if (year < -4711 || year > 9999) {
 			throw OutOfRangeException("Oracle DATE outside the supported calendar range");
 		}
@@ -741,6 +748,10 @@ void PrintFixedDate(Vector &values, Vector &result, idx_t length) {
 	});
 }
 
+const string &WeekdayName(const Element &el, date_t date) {
+	return el.names[Date::ExtractISODayOfTheWeek(date) % Interval::DAYS_PER_WEEK];
+}
+
 template <class T>
 void PrintDate(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &model = PrintData::Get(state);
@@ -749,6 +760,16 @@ void PrintDate(DataChunk &args, ExpressionState &state, Vector &result) {
 		return;
 	}
 	auto &heap = StringVector::GetStringHeap(result);
+	// A standalone DAY or DY already has all seven names with the requested language, case and padding.
+	if (model.parts.size() == 1 && model.parts.front().part == Part::WEEKDAY) {
+		const auto &weekday = model.parts.front();
+		UnaryExecutor::Execute<T, string_t>(args.data[0], result, [&](T input) {
+			int64_t time;
+			const auto date = SplitFormatDate(input, time);
+			return heap.AddString(WeekdayName(weekday, date));
+		});
+		return;
+	}
 	string out;
 	out.reserve(model.output_size);
 	UnaryExecutor::Execute<T, string_t>(args.data[0], result, [&](T input) {
@@ -817,7 +838,7 @@ void PrintDate(DataChunk &args, ExpressionState &state, Vector &result) {
 				value = Date::ExtractDayOfTheYear(date);
 				break;
 			case Part::WEEKDAY:
-				out += el.names[Date::ExtractISODayOfTheWeek(date) % 7];
+				out += WeekdayName(el, date);
 				continue;
 			case Part::WEEKDAY_NUM:
 				value = Date::ExtractISODayOfTheWeek(date) % 7 + 1;
