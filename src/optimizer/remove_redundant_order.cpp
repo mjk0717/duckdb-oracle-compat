@@ -4,6 +4,9 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#endif
 
 namespace duckdb {
 
@@ -37,6 +40,72 @@ bool SetOperationDiscardsOrder(const LogicalSetOperation &setop) {
 	return setop.type != LogicalOperatorType::LOGICAL_UNION || !setop.setop_all;
 }
 
+#ifdef DUCKDB_ORACLE_COMPAT
+bool OnlyColumnReferences(const vector<unique_ptr<Expression>> &expressions) {
+	for (auto &expr : expressions) {
+		if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// A grouped aggregate can still contain first(), list(), or an ordered or volatile argument.
+// Require the bound functions themselves to be insensitive to order, including for GROUP BY.
+bool CanDiscardTraversalOrder(const LogicalAggregate &aggregate) {
+	if (aggregate.preserve_input_order || aggregate.expressions.empty() || !OnlyColumnReferences(aggregate.groups)) {
+		return false;
+	}
+	for (auto &expr : aggregate.expressions) {
+		auto &agg = expr->Cast<BoundAggregateExpression>();
+		if (agg.Function().GetOrderDependent() != AggregateOrderDependent::NOT_ORDER_DEPENDENT || agg.GetOrderBys() ||
+		    agg.GetFilter() || !OnlyColumnReferences(agg.GetChildren())) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// The implicit CONNECT BY sort is inside the materialized source's consumer. Do not pass the
+// discarded-order flag to the producer, which assigns row numbers, or into recursive branches.
+void RemoveTraversalOrder(LogicalOperator &op, const LogicalAggregate &aggregate) {
+	if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+		for (auto &child : op.children) {
+			RemoveTraversalOrder(*child, aggregate);
+		}
+		return;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && OnlyColumnReferences(op.expressions)) {
+		RemoveTraversalOrder(*op.children[0], aggregate);
+		return;
+	}
+	if (op.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+	    op.Cast<LogicalMaterializedCTE>().ctename != "__ora_walk_source" || !CanDiscardTraversalOrder(aggregate)) {
+		return;
+	}
+	auto consumer = &op.children[1];
+	// The recursive CTE can still have its single-use materialization wrapper before inlining.
+	if ((*consumer)->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+	    (*consumer)->Cast<LogicalMaterializedCTE>().ctename == "__ora_tree") {
+		consumer = &(*consumer)->children[1];
+	}
+	while ((*consumer)->type == LogicalOperatorType::LOGICAL_PROJECTION &&
+	       OnlyColumnReferences((*consumer)->expressions)) {
+		consumer = &(*consumer)->children[0];
+	}
+	if ((*consumer)->type != LogicalOperatorType::LOGICAL_ORDER_BY || (*consumer)->HasProjectionMap()) {
+		return;
+	}
+	auto &sort = (*consumer)->Cast<LogicalOrder>();
+	if (sort.orders.size() == 1 &&
+	    sort.orders[0].expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+	    sort.orders[0].expression->GetReturnType().id() == LogicalTypeId::LIST) {
+		auto input = std::move(sort.children[0]);
+		*consumer = std::move(input);
+	}
+}
+#endif
+
 } // namespace
 
 void RemoveRedundantOrder::Optimize(unique_ptr<LogicalOperator> &op) {
@@ -62,6 +131,9 @@ void RemoveRedundantOrder::Optimize(unique_ptr<LogicalOperator> &op, bool order_
 		Optimize(op->children[0], true);
 		return;
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+#ifdef DUCKDB_ORACLE_COMPAT
+		RemoveTraversalOrder(*op->children[0], op->Cast<LogicalAggregate>());
+#endif
 		Optimize(op->children[0], AggregateDiscardsOrder(op->Cast<LogicalAggregate>()));
 		return;
 	case LogicalOperatorType::LOGICAL_UNION:

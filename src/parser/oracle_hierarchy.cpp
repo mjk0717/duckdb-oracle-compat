@@ -1,6 +1,7 @@
 #include "oracle_query.hpp"
 
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
@@ -197,6 +198,54 @@ struct HierarchyBuilder {
 		}
 		return prefix + " " + StringUtil::Join(items, ", ");
 	}
+
+	static Identifier DirectColumn(const ParsedExpression &expr, const string &alias) {
+		if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+			return {};
+		}
+		auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
+		if (names.size() == 1 ||
+		    (names.size() == 2 && StringUtil::CIEquals(SQLIdentifier::ToString(names[0]), alias))) {
+			return names.back();
+		}
+		return {};
+	}
+
+	// A direct PRIOR column is the current row's value in both arms of the recursion.
+	// Keep the outer aliases, and keep the physical row id for cycle detection even for duplicate keys.
+	string KeyProjection(const string &projection, const string &alias) const {
+		auto stmt = q.ParseNative(projection + ", " + StringUtil::Join(keys, ", "));
+		auto &items = stmt->Cast<SelectStatement>().node->Cast<SelectNode>().select_list;
+		if (items.size() <= keys.size()) {
+			return "";
+		}
+		const auto projected = items.size() - keys.size();
+		identifier_map_t<idx_t> available;
+		for (idx_t key = 0; key < keys.size(); key++) {
+			auto name = DirectColumn(*items[projected + key], alias);
+			if (name.IsSet()) {
+				available.emplace(name, key);
+			}
+		}
+		vector<string> output {"__ora_parent.__ora_depth AS level"};
+		identifier_set_t emitted;
+		for (idx_t i = 0; i < projected; i++) {
+			auto name = DirectColumn(*items[i], alias);
+			if (!name.IsSet() || name == "rownum") {
+				return "";
+			}
+			if (name == "level" || !emitted.insert(name).second) {
+				continue;
+			}
+			const auto key = available.find(name);
+			if (key == available.end()) {
+				return "";
+			}
+			output.push_back("__ora_parent.__ora_key" + to_string(key->second) + " AS " +
+			                 SQLIdentifier::ToString(name));
+		}
+		return StringUtil::Join(output, ", ");
+	}
 };
 
 string TableAlias(const TableRef &ref) {
@@ -353,8 +402,11 @@ string Query::Hierarchy(idx_t begin, idx_t from, idx_t where, idx_t start, idx_t
 	}
 	// Keep the working table narrow. A row number identifies a physical row even when join keys are duplicated.
 	// Lexicographic ancestry order yields depth-first output, with the requested ordering among siblings.
-	const auto input = "__ora_source AS " + alias;
-	auto sql = projection + " FROM (WITH RECURSIVE __ora_source AS MATERIALIZED (SELECT " + fields +
+	const bool simple_walk = tail == end && filter.empty() && h.columns.empty() && h.relations.empty();
+	// Only the implicit traversal sort of a plain walk is eligible for removal by an outer aggregate.
+	const string source_name = simple_walk ? "__ora_walk_source" : "__ora_source";
+	const auto input = source_name + " AS " + alias;
+	auto sql = projection + " FROM (WITH RECURSIVE " + source_name + " AS MATERIALIZED (SELECT " + fields +
 	           ", row_number() OVER (" + order + ") AS __ora_id FROM " + source + "), __ora_tree AS (SELECT " + id +
 	           " AS __ora_node, 1::INTEGER AS __ora_depth, [" + id + "] AS __ora_trail, " +
 	           StringUtil::Join(h.anchor, ", ") + " FROM " + input + anchor_filter + " UNION ALL SELECT " + id +
@@ -364,12 +416,17 @@ string Query::Hierarchy(idx_t begin, idx_t from, idx_t where, idx_t start, idx_t
 	if (h.depth_aggregates && filter.empty() && tail == end && h.columns.empty()) {
 		return sql + " SELECT __ora_depth AS level FROM __ora_tree) AS " + alias;
 	}
-	sql += " SELECT __ora_data.* EXCLUDE (__ora_id), __ora_parent.__ora_depth AS level";
-	if (!h.columns.empty()) {
-		sql += ", " + StringUtil::Join(h.columns, ", ");
+	const auto key_projection = simple_walk ? h.KeyProjection(projection, alias) : "";
+	if (!key_projection.empty()) {
+		sql += " SELECT " + key_projection + " FROM __ora_tree AS __ora_parent";
+	} else {
+		sql += " SELECT __ora_data.* EXCLUDE (__ora_id), __ora_parent.__ora_depth AS level";
+		if (!h.columns.empty()) {
+			sql += ", " + StringUtil::Join(h.columns, ", ");
+		}
+		sql += " FROM __ora_tree AS __ora_parent JOIN " + source_name +
+		       " AS __ora_data ON __ora_data.__ora_id = __ora_parent.__ora_node";
 	}
-	sql += " FROM __ora_tree AS __ora_parent JOIN __ora_source AS __ora_data ON __ora_data.__ora_id = "
-	       "__ora_parent.__ora_node";
 	bool ordered = !Is(suffix, "order") && !Is(suffix, "group") && !Is(suffix, "having");
 	for (idx_t i = begin; !ordered && i < first; i++) {
 		ordered = Is(i, "rownum");

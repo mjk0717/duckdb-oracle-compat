@@ -79,6 +79,8 @@ The query translator runs only after the native grammar fails. It uses tokens an
 
 Hierarchy execution materializes the input once and tracks a list of row identifiers per path. A recursive join runs for each depth. Deep chains can require quadratic path work, and branching graphs can have many paths to a single node. Use selective roots and a depth bound in `CONNECT BY` where appropriate. Sibling order, display paths, leaf and cycle flags add work. Simple depth aggregates without filters or trailing clauses skip the final join and sort.
 
+A single-source walk projecting only `LEVEL` and direct `PRIOR` key columns can read these values from the recursive result. It still checks cycles by physical row identity. For a plain walk feeding an order-independent aggregate such as `COUNT(*)` and integer `SUM(id)`, the optimizer can discard the implicit traversal sort through simple column projections and cross products. A limit, a window, an order-sensitive aggregate or an explicit `ORDER SIBLINGS BY` prevents this optimization.
+
 Bare `NUMBER` has no single fixed scale, and precision 19 through 38 would use 128-bit storage. Both forms are rejected. Calculations on supported columns may still widen under DuckDB's normal arithmetic rules.
 
 ## REGEXP_COUNT
@@ -137,6 +139,8 @@ FROM sales;
 | [STDDEV](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/STDDEV.html), [VARIANCE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/VARIANCE.html) | Both return 0 for one non-NULL observation and NULL for none. STDDEV_SAMP and VAR_SAMP retain their native semantics. |
 
 Use `OVER ()` or `OVER (PARTITION BY ...)` for reporting ratios, KEEP, ordered LISTAGG and analytic percentiles. In KEEP and WITHIN GROUP, NULLs sort last for ascending keys and first for descending keys by default. Existing DuckDB window ordering settings still apply to regular OVER clauses. Specify NULLS FIRST or NULLS LAST explicitly where it matters.
+
+For ordinary window aggregates, `ROWS` counts physical rows and `RANGE` uses the sort key's value. With an offset, `RANGE` requires one sort key. Use an interval for timestamp keys, for example `SUM(amount) OVER (PARTITION BY store_id ORDER BY sold_on RANGE BETWEEN INTERVAL '7' DAY PRECEDING AND CURRENT ROW)`. Both frame types support `UNBOUNDED PRECEDING` as a start and `UNBOUNDED FOLLOWING` as an end.
 
 The examples cover common patterns such as [retrieving latest values](https://stackoverflow.com/questions/40404497/select-latest-row-for-each-group-from-oracle), [reporting percentages](https://stackoverflow.com/questions/65863143/oracle-sql-to-calculate-percentage) and [carrying a previous non-NULL value forward](https://stackoverflow.com/questions/74526145/oracle-sql-how-to-fill-null-value-with-data-from-most-recent-previous-date-that-is-not-null).
 
@@ -238,12 +242,20 @@ See the [DuckDB CSV reader options](https://duckdb.org/docs/data/csv/overview) a
 
 The [30-million-row comparison in Korean](benchmark/BENCHMARK_30M.ko.md) covers the baseline and compatibility shells, including the complete [SQL pairs and timings](benchmark/scale30m.csv). See [scale30m.py](benchmark/scale30m.py) for data generation and replication.
 
-The [updated 171-case report](benchmark/BENCHMARK_30M_RERUN.ko.md) includes 23 join comparisons across up to seven tables of 30 million rows each, including range joins. Run `python -X utf8 extension/oracle_compat/benchmark/scale30m.py --joins --check` to verify results on a temporary database with 30,000 rows per table. Both suites discard one full run per side. Fresh measurements live under `build/oracle/scale30m/warm1/` and `build/oracle/scale30m/joins/warm1/`.
+The [updated 171-case report](benchmark/BENCHMARK_30M_RERUN.ko.md) includes 23 join comparisons across up to seven tables of 30 million rows each, including range joins. Timed runs discard one full run per side. Fresh measurements live under `build/oracle/scale30m/warm1/` and `build/oracle/scale30m/joins/warm1/`.
 
-Run from the repository root after building the compatibility shell.
+Run the SQL tests from the repository root after building the compatibility shell and test extension. The [small OLAP cases](test/sql/oracle_small_values.test) check explicit expected rows for ties, missing values, monthly totals, multiple existence predicates, range joins and empty sets. The [hierarchy cases](test/sql/oracle_hierarchy_projection.test) also check which plans retain traversal order.
 
 ```sh
 python build/oracle/test/unittest.py "extension/oracle_compat/test/sql/*.test"
+```
+
+For a separate comparison against stock DuckDB, put the baseline shell at `build/oracle/duckdb-baseline.exe` and the compatibility shell at `build/oracle/duckdb.exe`. The untimed check generates temporary databases and CSV/Parquet files with 30,000 fact rows and 30,000 rows per join input. It compares all 171 pairs using the same summaries or checksums as the benchmark. It scales cardinality bounds and handles the single-value case of `STDDEV` and `VARIANCE` in the A05 reference. It does not update the timing files.
+
+```sh
+python -X utf8 extension/oracle_compat/benchmark/scale30m.py --check
+python -X utf8 extension/oracle_compat/benchmark/scale30m.py --check --cases "A05|J19|J2[5-7]"
+python -X utf8 extension/oracle_compat/benchmark/scale30m.py --joins --check
 python extension/oracle_compat/benchmark/compare.py build/oracle/duckdb.exe
 ```
 

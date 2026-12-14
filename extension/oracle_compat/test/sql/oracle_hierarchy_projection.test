@@ -1,0 +1,141 @@
+# name: extension/oracle_compat/test/sql/oracle_hierarchy_projection.test
+# description: Reuse recursive keys and keep traversal order whenever it is observable
+# group: [oracle_compat]
+
+require oracle_compat
+
+statement ok
+CREATE TABLE nodes(id INTEGER, mgr INTEGER, label VARCHAR);
+
+statement ok
+INSERT INTO nodes VALUES (1,NULL,'root'),(2,1,'b'),(3,1,'a'),(4,2,'d'),(5,2,'c'),(6,3,'e');
+
+# The aggregation consumes both levels and projected keys. No input ordering is needed.
+query IIII
+SELECT c.k,t.lvl,count(*),sum(t.id)
+FROM (SELECT id,level lvl FROM (SELECT id,mgr FROM nodes) s
+      START WITH mgr IS NULL CONNECT BY PRIOR id=mgr) t
+CROSS JOIN (VALUES (1),(2),(3)) c(k) GROUP BY c.k,t.lvl ORDER BY c.k,t.lvl;
+----
+1	1	1	1
+1	2	2	5
+1	3	3	15
+2	1	1	1
+2	2	2	5
+2	3	3	15
+3	1	1	1
+3	2	2	5
+3	3	3	15
+
+query TT
+EXPLAIN (FORMAT JSON) SELECT c.k,t.lvl,count(*),sum(t.id)
+FROM (SELECT id,level lvl FROM (SELECT id,mgr FROM nodes) s
+      START WITH mgr IS NULL CONNECT BY PRIOR id=mgr) t
+CROSS JOIN (VALUES (1),(2),(3)) c(k) GROUP BY c.k,t.lvl;
+----
+physical_plan	<!REGEX>:.*(ORDER_BY|__ora_node = __ora_id|__ora_id = __ora_node).*
+
+# Reusing a key alone must not change depth-first traversal, even with aliases or repeated projections.
+query III
+SELECT e.id AS a, level AS depth, id b FROM nodes e START WITH mgr IS NULL CONNECT BY PRIOR e.id=e.mgr;
+----
+1	1	1
+2	2	2
+4	3	4
+5	3	5
+3	2	3
+6	3	6
+
+query TT
+EXPLAIN (FORMAT JSON) SELECT e.id,level FROM nodes e START WITH mgr IS NULL CONNECT BY PRIOR e.id=e.mgr;
+----
+physical_plan	<REGEX>:.*ORDER_BY.*
+
+query TT
+EXPLAIN (FORMAT JSON) SELECT e.id,level FROM nodes e START WITH mgr IS NULL CONNECT BY PRIOR e.id=e.mgr;
+----
+physical_plan	<!REGEX>:.*(__ora_node = __ora_id|__ora_id = __ora_node).*
+
+# A payload column still requires the source. A non-column PRIOR operand is not the id value.
+query TT
+EXPLAIN (FORMAT JSON) SELECT sum(length(label)) FROM
+(SELECT label,level FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr) t;
+----
+physical_plan	<REGEX>:.*(__ora_node = __ora_id|__ora_id = __ora_node).*
+
+query IT
+SELECT id,label FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR (id+1)=mgr;
+----
+1	root
+4	d
+5	c
+
+# Do not propagate an aggregate's discarded order across a limit, window or order-sensitive aggregate.
+query I
+SELECT sum(id) FROM (SELECT id FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr LIMIT 3) t;
+----
+7
+
+query I
+SELECT sum(id) FROM (SELECT id FROM (SELECT id FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr) t LIMIT 3) q;
+----
+7
+
+query I
+SELECT sum(id) FROM (SELECT id,row_number() OVER () rn FROM
+(SELECT id FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr) t) w WHERE rn<=3;
+----
+7
+
+query I
+SELECT sum(id) FROM (SELECT id,rownum rn FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr) w WHERE rn<=3;
+----
+7
+
+query T
+SELECT list(id) FROM (SELECT id FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr) t;
+----
+[1, 2, 4, 5, 3, 6]
+
+query TT
+EXPLAIN (FORMAT JSON) SELECT lvl,first(id) FROM
+(SELECT id,level lvl FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr) t GROUP BY lvl;
+----
+physical_plan	<REGEX>:.*ORDER_BY.*
+
+query TT
+EXPLAIN (FORMAT JSON) SELECT sum(id) FROM
+(SELECT id FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr ORDER SIBLINGS BY label) t;
+----
+physical_plan	<REGEX>:.*ORDER_BY.*
+
+query T
+SELECT list(id) FROM (SELECT id FROM nodes START WITH mgr IS NULL CONNECT BY PRIOR id=mgr ORDER SIBLINGS BY label) t;
+----
+[1, 3, 6, 2, 5, 4]
+
+# Both matching physical rows survive, including paths with the same business key.
+statement ok
+CREATE TABLE links AS SELECT * FROM (VALUES (1,NULL),(2,1),(2,1),(3,2)) t("Node Key",mgr);
+
+query III
+SELECT lvl,count(*),sum(node_id) FROM
+(SELECT a."Node Key" AS node_id,level lvl FROM links a
+ START WITH mgr IS NULL CONNECT BY PRIOR a."Node Key"=a.mgr) t GROUP BY lvl ORDER BY lvl;
+----
+1	1	1
+2	2	4
+3	2	6
+
+statement ok
+CREATE TABLE cyclic AS SELECT * FROM (VALUES (1,2),(2,1),(2,1)) t(id,mgr);
+
+query II
+SELECT count(*),sum(id) FROM (SELECT id FROM cyclic START WITH id=1 CONNECT BY NOCYCLE PRIOR id=mgr) t;
+----
+3	5
+
+statement error
+SELECT sum(id) FROM (SELECT id FROM cyclic START WITH id=1 CONNECT BY PRIOR id=mgr) t;
+----
+CONNECT BY loop in user data

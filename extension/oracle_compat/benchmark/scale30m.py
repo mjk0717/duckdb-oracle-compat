@@ -8,6 +8,7 @@ import statistics
 import subprocess
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 N = 30_000_000
 BASE = Path("build/oracle/duckdb-baseline.exe")
@@ -23,13 +24,16 @@ SET enable_progress_bar=false;
 SET TimeZone='UTC';
 SET preserve_insertion_order=true;
 """
-CREATE = f"""
+
+
+def fixture(rows, directory):
+    return f"""
 CREATE TABLE f AS WITH src AS (
  SELECT i::INTEGER AS id, (i%1000)::INTEGER AS g, (i//1000%80)::INTEGER AS p,
         (i%97)::INTEGER AS v, (i%97+0.25)::DECIMAL(12,2) AS n,
         make_date(2000+i%20,1+i%12,1+i%27) AS d,
         chr((65+i%26)::INTEGER) AS c
- FROM range(1,{N+1}) r(i)
+ FROM range(1,{rows+1}) r(i)
 ), generated AS (
  SELECT *, IF(id%7=0,NULL,v) AS x,
         CASE WHEN id%13=0 THEN NULL WHEN id%17=0 THEN ' ' WHEN id%11=0 THEN 'x'
@@ -46,8 +50,8 @@ CREATE TABLE org AS SELECT id, IF(j=0,NULL,id-j+(j-1)//3) AS mgr,
     c AS nm FROM (SELECT id,(id-1)%10 AS j,c FROM f);
 CREATE VIEW file_rows AS SELECT id,CASE WHEN id%11=0 THEN NULL WHEN id%7=0 THEN ''
    WHEN id%5=0 THEN ' ' ELSE c END AS txt FROM f;
-COPY file_rows TO '{DATA_DIR}/text.csv' (FORMAT CSV, HEADER, FORCE_QUOTE (txt));
-COPY file_rows TO '{DATA_DIR}/text.parquet' (FORMAT PARQUET, COMPRESSION SNAPPY);
+COPY file_rows TO '{directory}/text.csv' (FORMAT CSV, HEADER, FORCE_QUOTE (txt));
+COPY file_rows TO '{directory}/text.parquet' (FORMAT PARQUET, COMPRESSION SNAPPY);
 CHECKPOINT;
 """
 
@@ -73,7 +77,7 @@ def create_database(sql):
 
 
 def create_data():
-    create_database(CREATE)
+    create_database(fixture(N, DATA_DIR))
     check = cli(
         BASE,
         "SELECT count(*),min(id),max(id),sum(id),count(x),count(s) FROM f; SELECT count(*),count(*)-count(mgr) FROM org; SELECT count(*),count(txt),countif(strlen(txt)=0),countif(txt=' ') FROM file_rows;",
@@ -798,6 +802,50 @@ def version(shell):
     return subprocess.check_output([str(shell), "-no-agent", "-no-init", "-version"], encoding="utf8").strip()
 
 
+def small_query(key, sql, rows, directory):
+    # Scale only cardinality bounds. A01 also contains 10000000, but as a rounding factor.
+    if key in {"S01", "S02", "S03", "S04", "S05"}:
+        return sql.replace(str(N // 2), str(rows // 2))
+    if key in {"J04", "P02"}:
+        return sql.replace(str(N // 10), str(rows // 10))
+    if key in {"J06", "P03"}:
+        return sql.replace(str(N), str(rows))
+    if key == "P04":
+        return sql.replace(str(N // 3), str(rows // 3))
+    if key == "H02":
+        return sql.replace("@LO@", "1").replace("@HI@", str(rows))
+    if key == "A05":
+        # At this scale the first rank can have exactly one non-NULL value. Oracle returns
+        # zero in that case and NULL for an empty sample. Leave the historical 30M SQL unchanged.
+        for fn in ("stddev_samp", "var_samp"):
+            sql = sql.replace(f"{fn}(x)", f"CASE WHEN count(x)=1 THEN 0.0 ELSE {fn}(x) END")
+    return sql.replace(f"'{DATA_DIR}/text.", f"'{directory}/text.")
+
+
+def check_values(cases, rows):
+    # Build the reference fixture once, preserving true empty strings in the source files.
+    with TemporaryDirectory(prefix="oracle-value-check-") as tmp:
+        db = Path(tmp) / "check.duckdb"
+        directory = Path(tmp).as_posix().replace("'", "''")
+        created = cli(BASE, fixture(rows, directory), create=True, db=db)
+        if created.returncode:
+            raise RuntimeError(created.stderr)
+        for key, (label, before, after, _) in cases.items():
+            outputs = []
+            for shell, sql in ((BASE, before), (CURRENT, after)):
+                query = small_query(key, sql, rows, directory)
+                result = cli(shell, query + ";", db=db)
+                if result.returncode:
+                    raise RuntimeError(f"{key} {shell}: {result.stderr}")
+                outputs.append(result.stdout.splitlines())
+            if len(outputs[0]) != 1 or outputs[0] != outputs[1]:
+                raise RuntimeError(f"{key}: unexpected result rows: {outputs}")
+            if key == "H02" and outputs[0][0].split(",")[:3] != [str(rows), str(7 * rows // 10), str(rows // 10)]:
+                raise RuntimeError(f"{key}: incorrect tree, leaf or cycle counts: {outputs[0]}")
+            print(key, label, outputs[0][0], flush=True)
+        print(f"Checked {len(cases)} SQL pairs with {rows} fact rows")
+
+
 def run_cases(pattern, trial, reps, same, validate=None):
     OUT.mkdir(exist_ok=True, parents=True)
     sides = [CURRENT if same else BASE, CURRENT]
@@ -854,7 +902,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--joins", action="store_true", help="Use the separate J08-J30 join suite and its own database")
     parser.add_argument(
-        "--check", action="store_true", help="Check --joins SQL on a temporary small fixture without timing"
+        "--check", action="store_true", help="Compare results on temporary small fixtures without timing"
     )
     parser.add_argument("--create", action="store_true")
     parser.add_argument("--cases", default=".*", help="Full-match regex of case IDs")
@@ -864,21 +912,30 @@ if __name__ == "__main__":
     parser.add_argument("--profile", action="store_true", help="Record an additional JSON profile, not a timed sample")
     parser.add_argument("--export", action="store_true", help="Write checked pairs and raw samples as CSV")
     args = parser.parse_args()
-    if args.check and (not args.joins or args.create or args.export or args.profile or args.same):
-        parser.error("Use --joins --check on its own or with --cases")
-    if args.joins:
+    if args.check and (args.create or args.export or args.profile or args.same):
+        parser.error("Use --check on its own or with --joins and/or --cases")
+    if args.joins or args.check:
         import scale30m_joins as joins
 
-        DB = DATA_DIR / "joins" / "joins.duckdb"
-        OUT = DB.parent / "warm1"
-        CASES.clear()
+        if args.joins:
+            DB = DATA_DIR / "joins" / "joins.duckdb"
+            OUT = DB.parent / "warm1"
+            CASES.clear()
+        fact_keys = set(CASES)
         joins.register(pair)
     if args.reps < 1 or args.trial < 1:
         parser.error("Use positive integer repetitions and trial numbers")
     if not any(re.fullmatch(args.cases, key) for key in CASES):
         parser.error("No matching case IDs")
     if args.check:
-        joins.check(cli, BASE, CURRENT, {k: v for k, v in CASES.items() if re.fullmatch(args.cases, k)})
+        selected = {k: v for k, v in CASES.items() if re.fullmatch(args.cases, k)}
+        facts = {k: v for k, v in selected.items() if k in fact_keys}
+        join_cases = {k: v for k, v in selected.items() if k not in fact_keys}
+        if facts:
+            check_values(facts, joins.CHECK_ROWS)
+        if join_cases:
+            joins.check(cli, BASE, CURRENT, join_cases)
+        print(f"Passed {len(selected)} value checks without timing")
     elif args.create and args.joins:
         create_database(joins.fixture(N))
         joins.validate_fixture(cli, BASE, N)

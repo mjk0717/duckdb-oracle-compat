@@ -1,0 +1,86 @@
+# name: extension/oracle_compat/test/sql/oracle_small_values.test
+# description: Check individual OLAP rows and grouped values independently of the benchmark reference SQL
+# group: [oracle_compat]
+
+require oracle_compat
+
+# Evaluate the first rank for zero, one and two non-NULL observations. Later ranks must be ignored.
+query IIIIRRR
+WITH observations(g,k,v) AS (VALUES (1,1,NULL),(1,2,10),(2,1,4),(2,1,NULL),(2,2,70),
+                                   (3,1,2),(3,1,6),(3,2,100))
+SELECT g,count(*) KEEP (DENSE_RANK FIRST ORDER BY k), count(v) KEEP (DENSE_RANK FIRST ORDER BY k),
+       sum(v) KEEP (DENSE_RANK FIRST ORDER BY k), avg(v) KEEP (DENSE_RANK FIRST ORDER BY k),
+       round(stddev(v) KEEP (DENSE_RANK FIRST ORDER BY k),4), variance(v) KEEP (DENSE_RANK FIRST ORDER BY k)
+FROM observations GROUP BY g ORDER BY g;
+----
+1	1	0	NULL	NULL	NULL	NULL
+2	2	1	4	4	0	0
+3	2	2	8	4	2.8284	8
+
+statement ok
+CREATE TABLE receipts AS SELECT * FROM (VALUES
+ (1,'20260531','6','R1','C1',10,100),(2,'20260601','7','R2','C2',10,200),
+ (3,'20260602','6','','C3',11,300),(4,'20260630','6','R4','C4',12,400),
+ (5,'20260701','0','R5','C5',10,500),(6,'20260710','7','R6',NULL,12,600),
+ (7,'20260831','6','R7','C7',NULL,700),(8,'20260901','6','R8','C8',10,800)
+) r(id,printed,trans_code,reservation,confirmation,partner,amount);
+
+statement ok
+CREATE TABLE partners AS SELECT * FROM (VALUES (10,'621'),(11,'other'),(12,NULL)) p(id,code);
+
+# Include lower and exclude upper date boundary. Preserve unmatched keys and distinguish blank reservations.
+query TIIII
+WITH detail AS (
+ SELECT substr(r.printed,1,6) ym, p.code,
+        CASE WHEN r.trans_code IN ('6','7') AND r.reservation IS NOT NULL
+             AND r.confirmation IS NOT NULL THEN 1 ELSE 0 END booked
+ FROM receipts r,partners p
+ WHERE r.partner=p.id(+) AND r.printed>='20260601' AND r.printed<'20260901'
+)
+SELECT ym,count(*),sum(booked),sum(CASE WHEN code='621' THEN booked ELSE 0 END),
+       sum(CASE WHEN code IS NULL THEN booked ELSE 0 END)
+FROM detail GROUP BY ym ORDER BY ym;
+----
+202606	3	2	1	1
+202607	2	0	0	0
+202608	1	1	0	1
+
+# Duplicate matches must not multiply receipts. A NULL key does not match a NULL blocker.
+query III
+WITH accepted(id) AS (VALUES (2),(2),(3),(4),(5),(6),(7),(NULL)),
+     revoked(id) AS (VALUES (3),(NULL)),
+     candidates AS (SELECT * FROM receipts r WHERE EXISTS (SELECT 1 FROM accepted a WHERE a.id=r.id)
+                    AND NOT EXISTS (SELECT 1 FROM revoked b WHERE b.id=r.id)),
+     allowed(partner) AS (VALUES (10),(10),(12),(NULL)),
+     blocked(partner) AS (VALUES (12),(NULL))
+SELECT c.id,c.partner,c.amount FROM candidates c
+WHERE EXISTS (SELECT 1 FROM allowed a WHERE a.partner=c.partner OR c.partner IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM blocked b WHERE b.partner=c.partner)
+ORDER BY c.id;
+----
+2	10	200
+5	10	500
+7	NULL	700
+
+# Ranges have a shared inclusive endpoint and a gap. A scalar lookup can return no row.
+query IIT
+WITH bands(lo,hi,band) AS (VALUES (200,300,1),(300,400,2),(600,750,3))
+SELECT r.id,b.band,nvl((SELECT code FROM partners p WHERE p.id=r.partner),'missing')
+FROM receipts r LEFT JOIN bands b ON r.amount BETWEEN b.lo AND b.hi
+ORDER BY r.id,b.band;
+----
+1	NULL	621
+2	1	621
+3	1	other
+3	2	other
+4	2	missing
+5	NULL	621
+6	3	missing
+7	3	missing
+8	NULL	621
+
+# Input rows and aggregate rows have distinct empty-set behavior.
+query IIII
+SELECT count(*),sum(amount),nvl(sum(amount),0),count(DISTINCT partner) FROM receipts WHERE id<0;
+----
+0	NULL	0	0
