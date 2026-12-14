@@ -467,6 +467,34 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 	if (function.IsOperator()) {
 		oracle_compat::Arithmetic(function.FunctionName(), bound_children);
 	}
+	if (function.IsOperator() || function.GetQualifiedName().Path().size() == 1) {
+		if (!function.IsOperator() && bound_children.size() == 2 &&
+		    (function.FunctionName() == "add_months" || function.FunctionName() == "months_between" ||
+		     function.FunctionName() == "next_day")) {
+			const idx_t dates = function.FunctionName() == "months_between" ? 2 : 1;
+			for (idx_t i = 0; i < dates; i++) {
+				if (bound_children[i]->GetReturnType().id() == LogicalTypeId::TIMESTAMP_TZ) {
+					bound_children[i] = BoundCastExpression::AddCastToType(context, std::move(bound_children[i]),
+					                                                       LogicalType::TIMESTAMP);
+				}
+			}
+		}
+		auto replacement =
+		    oracle_compat::TemporalFunction(context, function.FunctionName(), function.IsOperator(), bound_children);
+		if (replacement) {
+			// A numeric offset or DATE-only calendar function uses session-local wall time.
+			// Interval arithmetic on instants keeps its native UTC representation.
+			if (bound_children.size() <= 2 && bound_children[0]->GetReturnType().id() == LogicalTypeId::TIMESTAMP_TZ &&
+			    (bound_children.size() != 2 || bound_children[1]->GetReturnType().id() != LogicalTypeId::INTERVAL)) {
+				bound_children[0] =
+				    BoundCastExpression::AddCastToType(context, std::move(bound_children[0]), LogicalType::TIMESTAMP);
+			}
+			FunctionBinder temporal_binder(binder);
+			return BindResult(temporal_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(replacement),
+			                                                     std::move(bound_children), false, &binder,
+			                                                     Identifier(), function.GetQueryLocation()));
+		}
+	}
 #endif
 	// The positional/named split (and, for capturing functions, the alias capture) is resolved later per candidate
 	// overload.

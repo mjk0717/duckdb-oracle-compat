@@ -2,6 +2,7 @@
 
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/literal.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -116,11 +117,11 @@ void Arithmetic(const Identifier &name, vector<unique_ptr<Expression>> &args) {
 	    (name != "+" && name != "-" && name != "*" && name != "/" && name != "%")) {
 		return;
 	}
-	if (args.size() == 2 && (name == "+" || name == "-") && args[0]->GetReturnType().id() == LogicalTypeId::DATE) {
+	if (args.size() == 2 && (name == "+" || name == "-") && args[0]->GetReturnType().IsTemporal()) {
 		NumericLiteral(args[1]);
 		return;
 	}
-	if (args.size() == 2 && name == "+" && args[1]->GetReturnType().id() == LogicalTypeId::DATE) {
+	if (args.size() == 2 && name == "+" && args[1]->GetReturnType().IsTemporal()) {
 		NumericLiteral(args[0]);
 		return;
 	}
@@ -133,6 +134,163 @@ void Arithmetic(const Identifier &name, vector<unique_ptr<Expression>> &args) {
 	for (auto &arg : args) {
 		NumericLiteral(arg);
 	}
+}
+
+// A whole number of a single fixed unit needs no floating point scaling. This also
+// normalizes hours/minutes/seconds beyond one day for EXTRACT(DAY FROM ...).
+static const char *WholeDurationUnit(const interval_t &value) {
+	if (value.months) {
+		return nullptr;
+	}
+	if (value.days) {
+		return value.days == 1 && !value.micros ? "day" : nullptr;
+	}
+	switch (value.micros) {
+	case Interval::MICROS_PER_HOUR:
+		return "hour";
+	case Interval::MICROS_PER_MINUTE:
+		return "minute";
+	case Interval::MICROS_PER_SEC:
+		return "second";
+	default:
+		return nullptr;
+	}
+}
+
+// Preserve native DATE + INTEGER, DATE - DATE and TIMESTAMP differences. A second-resolution
+// timestamp represents an Oracle DATE that has a time of day.
+const char *TemporalFunction(ClientContext &context, const Identifier &name, bool is_operator,
+                             vector<unique_ptr<Expression>> &args) {
+	using Id = LogicalTypeId;
+	if (!is_operator && args.size() == 4 && name == "__ora_between_ds" &&
+	    (args[0]->GetReturnType().id() == Id::TIMESTAMP_TZ || args[1]->GetReturnType().id() == Id::TIMESTAMP_TZ)) {
+		return "__ora_between_instants";
+	}
+	if (args.empty() || args.size() > 2) {
+		return nullptr;
+	}
+	auto left = args[0]->GetReturnType().id();
+	auto is_date = [](Id id) {
+		return id == Id::DATE || id == Id::TIMESTAMP_SEC;
+	};
+	auto is_datetime = [&](Id id) {
+		return is_date(id) || id == Id::TIMESTAMP || id == Id::TIMESTAMP_TZ;
+	};
+	if (!is_operator) {
+		if (args.size() == 1 && (name == "__ora_date" || name == "__ora_try_date")) {
+			// Do not round nanoseconds to microseconds before truncating the time of day.
+			if (left == Id::TIMESTAMP_NS) {
+				return name == "__ora_date" ? "__ora_date_ns" : "__ora_try_date_ns";
+			}
+			if (left != Id::TIMESTAMP) {
+				args[0] = BoundCastExpression::AddCastToType(context, std::move(args[0]), LogicalType::TIMESTAMP,
+				                                             name == "__ora_try_date");
+			}
+			return nullptr;
+		}
+		if (args.size() == 2 && left == Id::DATE && name == "add_months") {
+			return "__ora_add_date_months";
+		}
+		if (args.size() == 2 && args[0]->GetReturnType().IsIntegral() && name == "numtodsinterval") {
+			return "__ora_whole_ds";
+		}
+		// DuckDB can select a nanosecond overload for second-resolution timestamps. That would
+		// restrict extraction to 1677-2262, far narrower than the Oracle DATE range.
+		if (left == Id::TIMESTAMP_SEC && name == "strftime") {
+			args[0] = BoundCastExpression::AddCastToType(context, std::move(args[0]), LogicalType::TIMESTAMP);
+		}
+		if (args.back()->GetReturnType().id() == Id::TIMESTAMP_SEC &&
+		    (name == "date_part" || name == "datepart" || name == "year" || name == "month" || name == "day" ||
+		     name == "yearweek" || name == "week" || name == "quarter" || name == "date_trunc" || name == "datetrunc" ||
+		     name == "hour" || name == "minute" || name == "second" || name == "dayofyear" || name == "dayofweek" ||
+		     name == "isodow" || name == "isoyear" || name == "strftime")) {
+			args.back() = BoundCastExpression::AddCastToType(context, std::move(args.back()), LogicalType::TIMESTAMP);
+		}
+		if (is_datetime(left)) {
+			if (name == "last_day" && left != Id::DATE) {
+				return "__ora_last_day";
+			}
+			if (name == "trunc" || name == "round") {
+				return name == "trunc" ? "__ora_trunc" : "__ora_round";
+			}
+		}
+		return nullptr;
+	}
+	if (args.size() != 2) {
+		return nullptr;
+	}
+	auto right = args[1]->GetReturnType().id();
+	if (left == Id::INTERVAL || right == Id::INTERVAL) {
+		if (name == "*" && (args[0]->GetReturnType().IsIntegral() || args[1]->GetReturnType().IsIntegral())) {
+			auto index = left == Id::INTERVAL ? 0U : 1U;
+			auto &interval = args[index];
+			if (interval->IsFoldable()) {
+				Value value;
+				if (ExpressionExecutor::TryEvaluateScalar(context, *interval, value) && !value.IsNull()) {
+					auto unit = WholeDurationUnit(value.GetValue<interval_t>());
+					if (unit) {
+						interval = make_uniq<BoundConstantExpression>(Value(unit));
+						if (index == 0)
+							std::swap(args[0], args[1]);
+						return "__ora_whole_ds";
+					}
+					interval = make_uniq<BoundConstantExpression>(std::move(value));
+				}
+			}
+			return nullptr;
+		}
+		if ((left == Id::SQLNULL || right == Id::SQLNULL) && (name == "+" || name == "-")) {
+			return name == "+" ? "__ora_interval_sum" : "__ora_interval_difference";
+		}
+		if ((right == Id::INTERVAL && name == "*" && left != Id::INTERVAL) ||
+		    (name == "+" && left == Id::INTERVAL && is_datetime(right))) {
+			std::swap(args[0], args[1]);
+			std::swap(left, right);
+		}
+		if (is_datetime(left) && right == Id::INTERVAL && (name == "+" || name == "-")) {
+			// A fixed duration on a native timestamp has identical semantics. Preserve DuckDB's
+			// monotonicity proof and row-group pruning for that case.
+			if (left == Id::TIMESTAMP && args[1]->IsFoldable()) {
+				Value value;
+				if (ExpressionExecutor::TryEvaluateScalar(context, *args[1], value) &&
+				    (value.IsNull() || value.GetValue<interval_t>().months == 0)) {
+					args[1] = make_uniq<BoundConstantExpression>(std::move(value));
+					return nullptr;
+				}
+			}
+			return name == "+" ? "__ora_add_interval" : "__ora_sub_interval";
+		}
+		if (left == Id::INTERVAL && right == Id::INTERVAL && (name == "+" || name == "-")) {
+			return name == "+" ? "__ora_interval_sum" : "__ora_interval_difference";
+		}
+		if (left == Id::INTERVAL && (name == "*" || name == "/")) {
+			NumericLiteral(args[1]);
+			if (name == "*" && args[1]->GetReturnType().IsIntegral()) {
+				return nullptr;
+			}
+			if (args[1]->GetReturnType().IsNumeric()) {
+				return name == "*" ? "__ora_interval_mul" : "__ora_interval_div";
+			}
+		}
+		return nullptr;
+	}
+	if (!is_datetime(left) && !is_datetime(right)) {
+		return nullptr;
+	}
+	if (name == "-" && is_date(left) && is_date(right) && (left != Id::DATE || right != Id::DATE)) {
+		return "__ora_date_difference";
+	}
+	if (name == "+" && is_datetime(right) && args[0]->GetReturnType().IsNumeric()) {
+		std::swap(args[0], args[1]);
+		std::swap(left, right);
+	}
+	if ((name == "+" || name == "-") && is_datetime(left) && args[1]->GetReturnType().IsNumeric()) {
+		if (left == Id::DATE && (right == Id::INTEGER || right == Id::SMALLINT || right == Id::TINYINT)) {
+			return nullptr;
+		}
+		return name == "+" ? "__ora_add_days" : "__ora_sub_days";
+	}
+	return nullptr;
 }
 
 } // namespace oracle_compat

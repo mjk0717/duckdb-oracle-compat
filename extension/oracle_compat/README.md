@@ -70,7 +70,7 @@ SELECT ROWNUM AS rn, nm FROM (SELECT nm FROM org ORDER BY nm) WHERE ROWNUM <= 3;
 | `DECODE(x, search, result, ... [, default])` | Null-safe `CASE` | First match wins, NULL matches NULL, and omitted defaults yield NULL. DuckDB type resolution applies. One- and two-argument calls keep their existing behavior. |
 | `MINUS`, `MINUS ALL` | `EXCEPT`, `EXCEPT ALL` | Query blocks, including nested queries. |
 | `ROWNUM` | Input limit or `row_number() OVER ()` | One-based projection. Filters support a literal or parameter with `<`, `<=`, `=`, `>`, `>=` and top-level AND. The input limit precedes aggregation and final sorting. Sort in an inline view to get the top rows by a particular key. |
-| `SYSDATE`, `SYSTIMESTAMP` | Local timestamp truncated to seconds, timestamp with time zone | DuckDB transaction time and session time zone. Local time uses ICU. Real columns take precedence. |
+| `SYSDATE`, `CURRENT_DATE`, `SYSTIMESTAMP` | `TIMESTAMP_S`, `TIMESTAMP_S`, timestamp with time zone | DuckDB transaction time and session time zone. Local time uses ICU. Real columns take precedence. |
 | `DUAL` | System view | One row with `DUMMY = 'X'`. A local table can shadow it. |
 
 Unqualified `NVL`, `NVL2` and multi-argument `DECODE` calls become native expressions during parsing and binding. These names take precedence over user functions in the compatibility build. Use schema-qualified names for custom functions. Type constructors run at bind time. Tables store native DuckDB types. SQL referring to compatibility names needs this build when it is parsed and bound.
@@ -80,6 +80,30 @@ The query translator runs only after the native grammar fails. It uses tokens an
 Hierarchy execution materializes the input once and tracks a list of row identifiers per path. A recursive join runs for each depth. Deep chains can require quadratic path work, and branching graphs can have many paths to a single node. Use selective roots and a depth bound in `CONNECT BY` where appropriate. Sibling order, display paths, leaf and cycle flags add work. Simple depth aggregates without filters or trailing clauses skip the final join and sort.
 
 Bare `NUMBER` has no single fixed scale, and precision 19 through 38 would use 128-bit storage. Both forms are rejected. Calculations on supported columns may still widen under DuckDB's normal arithmetic rules.
+
+## Dates and intervals
+
+**Choose the storage type when creating a table.** Use `ORACLE_DATE` to retain time through whole seconds. A column declared `DATE` still stores only the calendar day, including on insert from `SYSDATE`. Existing files and tables keep their physical types. Converting all DATE columns to seconds would double their uncompressed width from four to eight bytes and substantially increase date-only subtraction costs in [the storage comparison](benchmark/RESULTS.md). Use `CAST(value AS DATE)` or `TO_DATE` before inserting a fractional timestamp to discard subsecond digits. A direct DuckDB cast to `TIMESTAMP_S` can round instead.
+
+```sql
+CREATE TABLE visit (arrived ORACLE_DATE, elapsed INTERVAL DAY(4) TO SECOND(6));
+INSERT INTO visit VALUES (TO_DATE('2024-02-29 23:30:00', 'YYYY-MM-DD HH24:MI:SS'),
+                          INTERVAL '0 02:30:00' DAY TO SECOND);
+SELECT arrived + elapsed, arrived + 1/24, arrived - TRUNC(arrived) FROM visit;
+SELECT ADD_MONTHS(DATE '2024-02-29', 1), MONTHS_BETWEEN(DATE '2024-03-31', DATE '2024-02-29');
+SELECT (SYSTIMESTAMP - SYSDATE) DAY(9) TO SECOND(6);
+SELECT NUMTODSINTERVAL(1.5, 'HOUR'), TO_YMINTERVAL('P1Y2M');
+```
+
+* The ANSI `DATE 'YYYY-MM-DD'` literal and `::DATE` use day storage. SQL `CAST(... AS DATE)`, `TO_DATE`, `SYSDATE` and time-bearing date results use `TIMESTAMP_S`. The compatibility build treats explicit DuckDB `TIMESTAMP_S` values the same way. Native `TIMESTAMP` retains microseconds.
+* Numeric offsets are days in both operand orders for addition and on the right for subtraction. TIMESTAMP plus a number yields a whole-second date. Two date operands give elapsed days, using DOUBLE when time is present. A difference involving TIMESTAMP yields an interval. A qualified difference `(a - b) DAY(p) TO SECOND(s)` rounds to the requested precision. `(a - b) YEAR(p) TO MONTH` compares calendar year and month fields.
+* `ADD_MONTHS` preserves month ends. Adding a year-month interval to an invalid target day raises an error. `LAST_DAY` and `NEXT_DAY` preserve time. `NEXT_DAY` accepts English weekdays and always moves forward. `MONTHS_BETWEEN` uses a 31-day fractional month unless day numbers match or both dates are month ends.
+* Calendar `TRUNC` and `ROUND` cover minutes, hours, days, weeks, months, quarters, years and centuries. Use `IW` for Monday weeks. `D` uses Sunday. The calendar is proleptic Gregorian. Date-only functions on instants use the session zone. TIMESTAMPTZ plus an interval works in UTC. The server clock, NLS settings, region identifiers and `WITH LOCAL TIME ZONE` storage are not emulated.
+* `TO_DATE`, two-argument `TO_TIMESTAMP` and datetime `TO_CHAR` translate constant format masks to DuckDB's compiled formats. Common elements include `YYYY`, `MM`, `DD`, `HH24`, `MI`, `SS`, `FF3`, `FF6` and double-quoted literals. Default parsing follows DuckDB ISO conventions. Numeric masks, dynamic masks, `RR` and localized output names are outside this subset.
+* SQL interval literals support YEAR through MONTH and DAY through SECOND, including subranges. Leading precision defaults to 2 and accepts up to 9. Fractional precision defaults to 6 and cannot exceed 6. The month count must fit a signed 32-bit integer. `NUMTOYMINTERVAL`, `NUMTODSINTERVAL`, `TO_YMINTERVAL` and `TO_DSINTERVAL` accept their respective numeric or SQL/ISO text inputs. The numeric conversions use native integer paths or DOUBLE.
+* Both interval families share DuckDB's `INTERVAL` storage. Literal and qualified difference precisions are checked. Column declarations do not enforce the family or precision on subsequent writes. Nonzero month and day-time fields cannot be combined in Oracle interval addition or subtraction. Zero intervals have no family tag. Native interval comparisons, display, date-only integer arithmetic and DuckDB-specific interval syntax retain DuckDB behavior.
+
+See Oracle's [datetime arithmetic matrix](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Data-Types.html), [interval literals](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Literals.html), [interval expressions](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Interval-Expressions.html), [ADD_MONTHS](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ADD_MONTHS.html) and [MONTHS_BETWEEN](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/MONTHS_BETWEEN.html).
 
 ## Empty strings and type conversion
 
@@ -98,7 +122,7 @@ SELECT CAST(1 AS VARCHAR2(10)) UNION ALL SELECT '2';  -- both strings
 * With DuckDB's aggregate syntax, `LISTAGG(s ORDER BY i)` concatenates values without a delimiter. The aliases `string_agg` and `group_concat` keep their default comma. For all three names, an explicit NULL or empty delimiter contributes no characters.
 * Positional `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` and `MINUS` reject mixing text, numeric and temporal groups in the same position. Numeric widening uses native DuckDB types. Bare NULL adopts its peer's type. An explicit `CAST(NULL AS VARCHAR)` is still a character expression. Use explicit conversions when combining groups.
 * Recursive CTEs bind the anchor first. An untyped NULL or `''` in the anchor defaults to VARCHAR so a recursive term can append text. Use a typed anchor such as `CAST(NULL AS INTEGER)` for numeric recursion.
-* For arithmetic, comparisons, `IN` and `BETWEEN`, numeric character constants are converted at bind time. Signed decimal and exponent notation use a decimal point and support up to 18 digits after normalization. Two strings still compare as strings. DATE plus or minus an integer text literal uses days. This does not implement Oracle's general DATE and time arithmetic.
+* For arithmetic, comparisons, `IN` and `BETWEEN`, numeric character constants are converted at bind time. Signed decimal and exponent notation use a decimal point and support up to 18 digits after normalization. Two strings still compare as strings. Date offsets can use numeric text literals, including fractional days.
 * Existing rows, file scans, appender writes and arbitrary string-producing functions do not undergo a blanket empty-text pass. Previously persisted empty text stays distinct from NULL. To normalize such values explicitly, use `CASE WHEN length(s) = 0 THEN NULL ELSE s END`. The expression `NULLIF(s, '')` cannot do that here because its second argument becomes NULL.
 * Column-by-column text-to-number conversion retains DuckDB behavior. For example, comparing a VARCHAR column containing `'1.4'` directly with integer `1` can round the input. Use an explicit decimal scale such as `CAST(s AS NUMBER(12,2))` when fractional text is possible. Numeric SQL literals, decimal arithmetic, nondecimal formats and values outside the supported range can differ from Oracle.
 

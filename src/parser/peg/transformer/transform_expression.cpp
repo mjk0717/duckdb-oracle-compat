@@ -1,4 +1,8 @@
 #include "duckdb/common/enums/date_part_specifier.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/parser/oracle_interval.hpp"
+#include "oracle_date_format.hpp"
+#endif
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/common/enums/subquery_type.hpp"
@@ -346,6 +350,15 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 
 #ifdef DUCKDB_ORACLE_COMPAT
 	// Leave schema-qualified names to normal function lookup.
+	if (qualified_function.Path().size() == 1 &&
+	    (lowercase_name == "to_date" || lowercase_name == "to_char" ||
+	     (lowercase_name == "to_timestamp" && function_children.size() == 2))) {
+		if (distinct || !order_modifier->orders.empty() || filter_expr || over_clause || export_clause ||
+		    function_expression_arguments.has_ignore_nulls) {
+			throw ParserException("Aggregate and window modifiers are not supported in %s", lowercase_name);
+		}
+		return oracle_compat::DateCall(lowercase_name, function_children);
+	}
 	if (qualified_function.Path().size() == 1 && (lowercase_name == "nvl" || lowercase_name == "nvl2" ||
 	                                              (lowercase_name == "decode" && function_children.size() >= 3))) {
 		if (distinct || !order_modifier->orders.empty() || filter_expr || over_clause || export_clause ||
@@ -2896,6 +2909,11 @@ PEGTransformerFactory::TransformPositionArguments(PEGTransformer &transformer,
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCastExpression(PEGTransformer &transformer,
                                                                             const bool &cast_or_try_cast,
                                                                             CastArguments cast_arguments) {
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (oracle_compat::DateTypeName(cast_arguments.type)) {
+		return oracle_compat::DateSeconds(std::move(cast_arguments.expression), cast_or_try_cast);
+	}
+#endif
 	return make_uniq<CastExpression>(cast_arguments.type, std::move(cast_arguments.expression), cast_or_try_cast);
 }
 
@@ -3006,6 +3024,19 @@ PEGTransformerFactory::TransformIntervalLiteral(PEGTransformer &transformer,
 		interval_unit = *interval;
 	}
 	auto expr = std::move(interval_parameter);
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (interval && expr->GetExpressionClass() == ExpressionClass::CONSTANT) {
+		const auto &literal = expr->Cast<ConstantExpression>().GetLiteral();
+		if (literal.kind == LiteralKind::STRING) {
+			auto field = oracle_compat::IntervalField(EnumUtil::ToString(interval_unit));
+			if (field != oracle_compat::Field::NONE) {
+				auto parsed = oracle_compat::IntervalReader(literal.text).Read(field, field);
+				return make_uniq<CastExpression>(LogicalType::INTERVAL,
+				                                 ConstantExpression::String(Interval::ToString(parsed)));
+			}
+		}
+	}
+#endif
 	auto func_name = DateTruncSimplificationRule::DatePartToFunc(interval_unit);
 	if (func_name.empty()) {
 		expr = make_uniq<CastExpression>(LogicalType::INTERVAL, std::move(expr));

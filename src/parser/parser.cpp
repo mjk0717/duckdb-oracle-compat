@@ -374,6 +374,15 @@ unique_ptr<SQLStatement> Parser::ParseTopLevelStatement(TokenIterator &token_ite
 	} catch (ParserException &) {
 		// the statement matched but could not be transformed - an extension may still claim it
 		token_iterator.SetPosition(statement_start);
+#ifdef DUCKDB_ORACLE_COMPAT
+		// The native grammar recognizes interval ranges but the transformer rejects them.
+		if (!options.match_only) {
+			auto translated = oracle_compat::TryParse(token_iterator, options, compiled_grammar);
+			if (translated) {
+				return translated;
+			}
+		}
+#endif
 		auto ext_stmt = TryParseExtensionStatement(token_iterator, query);
 		if (!ext_stmt) {
 			throw;

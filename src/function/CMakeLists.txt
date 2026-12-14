@@ -40,6 +40,10 @@ add_library_unity(
   type_constructor.cpp
   window_function.cpp
   copy_blob.cpp)
+if(DUCKDB_EXTENSION_ORACLE_COMPAT_SHOULD_LINK)
+  target_compile_definitions(duckdb_function PRIVATE DUCKDB_ORACLE_COMPAT)
+  target_sources(duckdb_function PRIVATE oracle_datetime.cpp oracle_interval.cpp)
+endif()
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_function>
     PARENT_SCOPE)

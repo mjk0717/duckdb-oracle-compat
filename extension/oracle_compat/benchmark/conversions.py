@@ -36,9 +36,9 @@ CASES = [
 ]
 
 
-def run(shell, side, rounds, alternate_order):
-    queries = [case[min(side + 1, len(case) - 1)] + ";" for case in CASES]
-    sql = [SETUP, *queries, *queries, ".timer on 9"]
+def run(shell, side, rounds, alternate_order, setup, cases):
+    queries = [case[min(side + 1, len(case) - 1)] + ";" for case in cases]
+    sql = [setup, *queries, *queries, ".timer on 9"]
     order = []
     for iteration in range(rounds):
         indices = list(range(len(queries)))
@@ -61,7 +61,7 @@ def run(shell, side, rounds, alternate_order):
             times.append(float(match[1]) * 1000)
         elif line.strip():
             rows.append(line)
-    if len(times) != rounds * len(CASES) or len(rows) != (rounds + 2) * len(CASES):
+    if len(times) != rounds * len(cases) or len(rows) != (rounds + 2) * len(cases):
         raise RuntimeError(f"Unexpected CLI output from {shell}")
     # Restore the case order before cross-checking results or aggregating timings.
     restored = sorted(range(len(order)), key=lambda i: (i // len(queries), order[i]))
@@ -69,7 +69,7 @@ def run(shell, side, rounds, alternate_order):
     return rows[:warmup] + [rows[warmup + i] for i in restored], [times[i] for i in restored]
 
 
-def main():
+def main(setup=SETUP, cases=CASES):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
@@ -81,18 +81,18 @@ def main():
     reference = None
     timings = [[], []]
     for side in (0, 1, 1, 0):
-        results, times = run((args.before, args.after)[side], side, args.rounds, args.alternate_order)
+        results, times = run((args.before, args.after)[side], side, args.rounds, args.alternate_order, setup, cases)
         if reference is None:
-            reference = results[: len(CASES)]
+            reference = results[: len(cases)]
         for index, row in enumerate(results):
-            case = index % len(CASES)
+            case = index % len(cases)
             if row != reference[case]:
-                raise RuntimeError(f"{CASES[case][0]} result mismatch: {row} vs {reference[case]}")
+                raise RuntimeError(f"{cases[case][0]} result mismatch: {row} vs {reference[case]}")
         timings[side].extend(times)
     print(f"One million rows, single thread, {2 * args.rounds} executions per query per build")
     print("Case                Before ms    After ms     Delta")
-    for index, case in enumerate(CASES):
-        left, right = [statistics.median(group[index :: len(CASES)]) for group in timings]
+    for index, case in enumerate(cases):
+        left, right = [statistics.median(group[index :: len(cases)]) for group in timings]
         print(f"{case[0]:18} {left:10.5f} {right:11.5f} {100 * (right / left - 1):+8.2f}%")
 
 

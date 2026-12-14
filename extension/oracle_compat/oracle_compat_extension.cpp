@@ -78,11 +78,10 @@ GetSQLValueFunctionReturnType OracleValueFunction(PlannerExtensionInput &, const
 		result = std::move(window);
 	} else if (StringUtil::CIEquals(name, "systimestamp")) {
 		result = make_uniq<FunctionExpression>(Identifier("get_current_timestamp"), std::move(args));
-	} else if (StringUtil::CIEquals(name, "sysdate")) {
+	} else if (StringUtil::CIEquals(name, "sysdate") || StringUtil::CIEquals(name, "current_date")) {
 		vector<unique_ptr<ParsedExpression>> empty;
-		args.push_back(ConstantExpression::String("second"));
 		args.push_back(make_uniq<FunctionExpression>(Identifier("current_localtimestamp"), std::move(empty)));
-		result = make_uniq<FunctionExpression>(Identifier("date_trunc"), std::move(args));
+		result = make_uniq<FunctionExpression>(Identifier("__ora_date"), std::move(args));
 	} else {
 		return GetSQLValueFunctionReturnType::CONTINUE_BINDING;
 	}
@@ -96,6 +95,7 @@ void LoadOracleCompat(ExtensionLoader &loader) {
 	RegisterVarchar2(loader, "nvarchar2");
 	loader.RegisterType("binary_float", LogicalType::FLOAT);
 	loader.RegisterType("binary_double", LogicalType::DOUBLE);
+	loader.RegisterType("oracle_date", LogicalType::TIMESTAMP_S);
 
 	RegisterDual(loader);
 	PlannerExtension planner;

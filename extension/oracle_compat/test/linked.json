@@ -1,0 +1,4 @@
+{
+  "description": "Load the linked Oracle compatibility extension for upstream SQL tests.",
+  "statically_loaded_extensions": ["core_functions", "oracle_compat"]
+}

@@ -1,4 +1,5 @@
 #include "oracle_query.hpp"
+#include "duckdb/parser/oracle_interval.hpp"
 
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/syntax_error.hpp"
@@ -125,6 +126,112 @@ string Query::Rewrite(idx_t begin, idx_t end, idx_t depth) {
 	return result + (in_select ? Select(block, end) : Text(block, end));
 }
 
+static int Precision(const string &token) {
+	if (token.size() != 1 || !StringUtil::CharacterIsDigit(token[0])) {
+		throw ParserException("Expected a single digit for interval precision");
+	}
+	return token[0] - '0';
+}
+
+static void TranslateDifference(Query &query, idx_t open) {
+	auto &parts = query.parts;
+	const auto close = parts[open].close;
+	idx_t j = close + 1;
+	bool ym = query.Is(j, "year");
+	if (!ym && !query.Is(j, "day"))
+		return;
+	j++;
+	int leading = 2, scale = 6;
+	if (query.Is(j, "(") && parts[j].close == j + 2) {
+		leading = Precision(parts[j + 1].text);
+		j += 3;
+	}
+	if (!query.Is(j, "to") || !query.Is(j + 1, ym ? "month" : "second"))
+		return;
+	j += 2;
+	if (!ym && query.Is(j, "(") && parts[j].close == j + 2) {
+		scale = Precision(parts[j + 1].text);
+		if (scale > 6)
+			throw ParserException("Oracle interval difference supports at most six fractional digits");
+		j += 3;
+	}
+	idx_t split = close;
+	for (idx_t k = open + 1; k < close; k = query.Next(k)) {
+		if (query.Is(k, "-") && k > open + 1)
+			split = k;
+	}
+	if (split >= close - 1)
+		throw ParserException("An interval expression requires two datetime operands");
+	// Keep each operand in the original token stream, including parameter positions and nested calls.
+	parts[open].text = ym ? "__ora_between_ym(" : "__ora_between_ds(";
+	parts[split].text = ",";
+	parts[close].text = "," + to_string(leading) + "," + to_string(scale) + ")";
+	for (idx_t k = close + 1; k < j; k++) {
+		parts[k].text.clear();
+		parts[k].key.clear();
+	}
+	query.changed = true;
+}
+
+static void TranslateIntervals(Query &query) {
+	auto &parts = query.parts;
+	for (idx_t i = 0; i + 1 < parts.size(); i++) {
+		if (query.Is(i, "("))
+			TranslateDifference(query, i);
+		if (!query.Is(i, "interval"))
+			continue;
+		const auto &value = parts[i + 1].text;
+		const bool literal = value.size() >= 2 && value.front() == '\'' && value.back() == '\'';
+		auto j = i + 1 + (literal ? 1 : 0);
+		if (j >= parts.size())
+			continue;
+		auto first = IntervalField(parts[j].key);
+		if (first == Field::NONE)
+			continue;
+		++j;
+		auto last = first;
+		int precision = 2, scale = 6;
+		bool specified = false;
+		if (query.Is(j, "(")) {
+			auto end = parts[j].close;
+			if (end == j + 4 && first == Field::SECOND && query.Is(j + 2, ",")) {
+				scale = Precision(parts[j + 3].text);
+			} else if (end != j + 2) {
+				throw ParserException("Invalid Oracle interval precision");
+			}
+			precision = Precision(parts[j + 1].text);
+			j = end + 1;
+			specified = true;
+		}
+		if (query.Is(j, "to") && j + 1 < parts.size()) {
+			last = IntervalField(parts[j + 1].key);
+			if (first >= last || last == Field::NONE)
+				throw ParserException("Invalid trailing interval field");
+			j += 2;
+			if (last == Field::SECOND && query.Is(j, "(") && parts[j].close == j + 2) {
+				scale = Precision(parts[j + 1].text);
+				j += 3;
+			}
+		} else if (!specified) {
+			continue;
+		}
+		CheckFields(first, last, precision, scale);
+		if (literal) {
+			IntervalReader reader(std::string_view(value.data() + 1, value.size() - 2));
+			auto parsed = reader.Read(first, last, precision, scale);
+			// Only a canonical value produced by the interval formatter reaches the second parse.
+			parts[i].text = "INTERVAL '" + Interval::ToString(parsed) + "'";
+		}
+		for (idx_t k = i + 1; k < j; k++) {
+			parts[k].text.clear();
+			parts[k].key.clear();
+		}
+		parts[i].close = j - 1;
+		query.changed = true;
+		i = j - 1;
+	}
+}
+
 unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options, const CompiledGrammar &grammar) {
 	const auto start = tokens.Position();
 	auto end = start;
@@ -136,7 +243,9 @@ unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options,
 		}
 		if (end > start && ((StringUtil::CIEquals(token.text, "by") &&
 		                     StringUtil::CIEquals(tokens.GetToken(end - 1).text, "connect")) ||
-		                    StringUtil::CIEquals(token.text, "minus") ||
+		                    StringUtil::CIEquals(token.text, "minus") || StringUtil::CIEquals(token.text, "interval") ||
+		                    (tokens.GetToken(end - 1).text == ")" &&
+		                     (StringUtil::CIEquals(token.text, "day") || StringUtil::CIEquals(token.text, "year"))) ||
 		                    (end >= start + 2 && token.text == ")" && tokens.GetToken(end - 1).text == "+" &&
 		                     tokens.GetToken(end - 2).text == "("))) {
 			candidate = true;
@@ -178,6 +287,7 @@ unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options,
 	if (parameter && explicit_parameter) {
 		throw ParserException("Cannot mix anonymous and explicit parameters in Oracle SQL");
 	}
+	TranslateIntervals(query);
 	auto sql = query.Rewrite(0, parts.size(), 0);
 	if (!query.changed) {
 		return nullptr;

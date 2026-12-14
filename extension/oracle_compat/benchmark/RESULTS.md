@@ -75,3 +75,38 @@ The first failing assertions in the unmodified upstream files break down as foll
 * Two expect a syntax error for `MINUS`, which this fork already accepted before the conversion changes.
 
 The skipped files require `legacy_parser` (1), `tpch` (4) and `tpcds` (1).
+
+## Dates and intervals
+
+The Windows x64 Release reference shell is the same fork at `f1f4b4a6d6`. The candidate adds date and interval support. The command below ran three times on the same logical processor with one DuckDB thread. Each run compares the two versions in A, B, B, A order, reverses query order on alternate rounds, and checks the results. Each executable has 20 timed samples per case per run, excluding two warm-up passes per session. Times in milliseconds are the medians of the three per-run medians. The change is the median paired percentage.
+
+```sh
+python extension/oracle_compat/benchmark/datetime_ops.py build/oracle/duckdb-f1f4b4a6d6.exe build/oracle/duckdb.exe --rounds 10 --alternate-order
+```
+
+The one-million-row fixture has days of month 1 through 27. This gives identical results for ADD_MONTHS and the reference month offset. Month ends and invalid dates are tested separately. The fractional day reference adds 12 hours. The NUMTODSINTERVAL reference uses to_seconds on whole numbers. The final two cases compare a DATE column in the reference build with an equivalent midnight TIMESTAMP_S column in the candidate. This storage comparison includes the return type of subtraction, which changes from whole days to fractional days. It does not isolate the cost of physical width.
+
+| Case | Before ms | After ms | Change | Individual runs |
+|---|---:|---:|---:|---:|
+| numeric control | 1.27450 | 1.26135 | -1.61% | -0.91% / -1.61% / -2.34% |
+| DATE + integer | 3.71775 | 3.70290 | -0.49% | -0.49% / -0.58% / -0.36% |
+| DATE - DATE | 1.67920 | 1.51420 | -9.70% | -8.02% / -9.70% / -9.94% |
+| fractional day | 24.38035 | 11.13370 | -54.25% | -54.48% / -54.14% / -54.25% |
+| DATE + hour | 24.48975 | 13.97890 | -42.90% | -43.15% / -42.82% / -42.90% |
+| TIMESTAMP + day | 16.79150 | 16.66175 | -0.80% | -0.80% / -0.34% / -1.06% |
+| TIMESTAMP + month | 31.96935 | 27.81030 | -12.84% | -13.13% / -12.21% / -12.84% |
+| ADD_MONTHS | 37.30055 | 30.92365 | -16.93% | -16.93% / -17.20% / -16.93% |
+| NUMTODSINTERVAL | 10.10780 | 8.72300 | -13.70% | -13.70% / -14.68% / -12.66% |
+| scale interval | 13.20615 | 8.72955 | -33.81% | -33.81% / -34.04% / -33.62% |
+| storage filter | 4.11495 | 2.53455 | -38.54% | -37.36% / -38.54% / -38.85% |
+| storage day diff | 1.62990 | 3.78885 | +131.68% | +133.33% / +130.22% / +131.68% |
+
+The storage trade-off depends on the query. The range filter was faster with second-resolution storage in this run. The cost of subtracting dates and summing elapsed days more than doubled. Keep DATE for day-only columns and choose ORACLE_DATE explicitly for time of day. No files were migrated.
+
+A fixed interval on TIMESTAMP retains the built-in monotone operator when the interval has no months. The row-group pruning regression test passed after this change. The benchmark does not cover every format, variable-length interval parsing, time zone conversion, month-end errors or high-concurrency workloads.
+
+### Validation
+
+All eight extension SQL files passed under default settings, with the optimizer disabled and with warnings treated as errors. An independent check against Python's proleptic Gregorian calendar found zero ADD_MONTHS mismatches across 15,120 combinations of day, month, year and signed offset. The fixture covered 18 selected years from 1500 through 2400, days 1, 15, 16, 27, 28, the final two days of each month and ten offsets from -25 to +25. A file-backed check reopened a table and a view with a leap-day timestamp and an interval crossing midnight.
+
+The wider run used `--test-config extension/oracle_compat/test/linked.json` to load the extension in the test harness. Of 710 selected SQL files, 670 passed, 34 failed and six required unavailable extensions. The failures include all 18 files already noted for the conversion run. The other 16 first differences cover date cast results and diagnostics, accepted calendar ranges and infinities, interval precision and normalization, and mixed interval-family operations. No upstream expectations were edited. These tests used the local Windows fork and the Oracle reference documentation. No live Oracle database was used.
