@@ -240,9 +240,9 @@ See the [DuckDB CSV reader options](https://duckdb.org/docs/data/csv/overview) a
 
 ## Verify
 
-The [30-million-row comparison in Korean](benchmark/BENCHMARK_30M.ko.md) covers the baseline and compatibility shells, including the complete [SQL pairs and timings](benchmark/scale30m.csv). See [scale30m.py](benchmark/scale30m.py) for data generation and replication.
+The [30-million-row comparison](benchmark/BENCHMARK_30M.md) covers the baseline and compatibility shells, including the complete [SQL pairs and timings](benchmark/scale30m.csv). See [scale30m.py](benchmark/scale30m.py) for data generation and replication.
 
-The [updated 171-case report](benchmark/BENCHMARK_30M_RERUN.ko.md) includes 23 join comparisons across up to seven tables of 30 million rows each, including range joins. Timed runs discard one full run per side. Fresh measurements live under `build/oracle/scale30m/warm1/` and `build/oracle/scale30m/joins/warm1/`.
+The [updated 171-case report](benchmark/BENCHMARK_30M_RERUN.md) includes 23 join comparisons across up to seven tables of 30 million rows each, including range joins. Timed runs discard one full run per side. Fresh measurements live under `build/oracle/scale30m/warm1/` and `build/oracle/scale30m/joins/warm1/`.
 
 Run the SQL tests from the repository root after building the compatibility shell and test extension. The [small OLAP cases](test/sql/oracle_small_values.test) check explicit expected rows for ties, missing values, monthly totals, multiple existence predicates, range joins and empty sets. The [hierarchy cases](test/sql/oracle_hierarchy_projection.test) also check which plans retain traversal order.
 

@@ -1,4 +1,4 @@
-﻿"""Reproduce the cross-build 30M-row Oracle compatibility measurements from the repository root."""
+"""Reproduce the cross-build 30M-row Oracle compatibility measurements from the repository root."""
 
 import argparse
 import csv
@@ -108,8 +108,8 @@ def hashed(key, name, a, b=None):
     agg(key, name, keyhash(a), keyhash(b or a))
 
 
-agg("B01", "정수 스캔·집계", "sum(id+1),sum(x)")
-pair("B02", "GROUP BY 대조군", "SELECT sum(z) FROM (SELECT g,sum(v) z FROM f GROUP BY g) q")
+agg("B01", "Integer scan and aggregation", "sum(id+1),sum(x)")
+pair("B02", "GROUP BY control", "SELECT sum(z) FROM (SELECT g,sum(v) z FROM f GROUP BY g) q")
 agg(
     "B03",
     "NUMBER(p), NUMBER(p,s)",
@@ -123,40 +123,40 @@ agg(
     "sum(length(v::VARCHAR2(10))),sum(length(c::NVARCHAR2(4)))",
 )
 agg("B05", "BINARY_FLOAT, BINARY_DOUBLE", "sum(v::FLOAT),sum(n::DOUBLE)", "sum(v::BINARY_FLOAT),sum(n::BINARY_DOUBLE)")
-agg("B06", "NVL · 숫자 문자열", "sum(coalesce(x,42))", "sum(nvl(x,'42'))")
-agg("B07", "NVL2 · NULL 분기", "sum(CASE WHEN x IS NOT NULL THEN v ELSE -1 END)", "sum(nvl2(x,v,-1))")
+agg("B06", "NVL with a numeric string", "sum(coalesce(x,42))", "sum(nvl(x,'42'))")
+agg("B07", "NVL2 NULL branch", "sum(CASE WHEN x IS NOT NULL THEN v ELSE -1 END)", "sum(nvl2(x,v,-1))")
 agg(
     "B08",
-    "DECODE · NULL 동등",
+    "DECODE with equal NULLs",
     "sum(CASE WHEN x IS NULL THEN 1 WHEN x IS NOT DISTINCT FROM 2 THEN 2 ELSE 0 END)",
     "sum(decode(x,NULL,1,2,2,0))",
 )
-hashed("B09", "NVL · 문자 우선", "coalesce(s,'42')", "nvl(s,42)")
-pair("B10", "DUAL · 상수 결합", "SELECT sum(v),max('X') FROM f", "SELECT sum(v),max(dummy) FROM f CROSS JOIN dual")
+hashed("B09", "NVL with character precedence", "coalesce(s,'42')", "nvl(s,42)")
+pair("B10", "DUAL with a constant", "SELECT sum(v),max('X') FROM f", "SELECT sum(v),max(dummy) FROM f CROSS JOIN dual")
 pair(
     "B11",
     "SYSDATE, CURRENT_DATE, SYSTIMESTAMP",
     "SELECT sum(v),max(current_timestamp=current_timestamp),max(current_date=current_timestamp::DATE) FROM f",
     "SELECT sum(v),max(trunc(sysdate)=trunc(systimestamp)),max(trunc(current_date)=trunc(sysdate)) FROM f",
 )
-agg("C01", "문자 숫자 산술", "sum(v+1.25),sum(v*2)", "sum(v+'1.25'),sum(v*'2')")
+agg("C01", "Arithmetic with numeric strings", "sum(v+1.25),sum(v*2)", "sum(v+'1.25'),sum(v*'2')")
 pair(
     "C02",
-    "비교·IN·BETWEEN",
+    "Comparisons, IN and BETWEEN",
     "SELECT sum(id) FROM f WHERE v>=2 AND v BETWEEN 1.5 AND 90 AND v IN (3,5,8)",
     "SELECT sum(id) FROM f WHERE v>='2' AND v BETWEEN '1.5' AND '90' AND v IN ('3','5','8')",
 )
-hashed("C03", "문자열 연결 · NULL 한쪽", "concat(s,c)", "s||c")
-hashed("C04", "문자열 연결 · 숫자", "c||v", "c||v")
-hashed("C05", "CONCAT · 양쪽 NULL 가능", "nullif(concat(s,x),'')", "concat(s,x)")
-hashed("C06", "TRIM · 빈 결과 NULL", "nullif(trim(s),'')", "trim(s)")
+hashed("C03", "Concatenation with one NULL", "concat(s,c)", "s||c")
+hashed("C04", "Concatenation with a number", "c||v", "c||v")
+hashed("C05", "CONCAT with two nullable operands", "nullif(concat(s,x),'')", "concat(s,x)")
+hashed("C06", "TRIM with empty results mapped to NULL", "nullif(trim(s),'')", "trim(s)")
 hashed("C07", "LTRIM, RTRIM", "nullif(ltrim(s),''),nullif(rtrim(s),'')", "ltrim(s),rtrim(s)")
-hashed("C08", "SUBSTR · 길이 0", "nullif(substr(s,2,2),'')", "substr(s,2,2)")
-hashed("C09", "REPLACE · 치환", "replace(s,'x','y')")
-hashed("C10", "REPLACE · 삭제", "nullif(replace(s,'x',''),'')", "replace(s,'x','')")
+hashed("C08", "SUBSTR with zero length", "nullif(substr(s,2,2),'')", "substr(s,2,2)")
+hashed("C09", "REPLACE substitution", "replace(s,'x','y')")
+hashed("C10", "REPLACE deletion", "nullif(replace(s,'x',''),'')", "replace(s,'x','')")
 agg(
     "C11",
-    "빈 리터럴·공백·NULL",
+    "Empty literals, spaces and NULLs",
     "count(if(v=1,NULL,c)),count(if(v=2,' ',NULL))",
     "count(if(v=1,'',c)),count(if(v=2,' ',''))",
 )
@@ -169,39 +169,39 @@ for k, op in enumerate(["UNION ALL", "UNION", "INTERSECT", "EXCEPT", "EXCEPT ALL
     pair(f"S{k+1:02}", alias, sets(op, "DECIMAL(9)"), sets(alias, "NUMBER(9)"))
 pair(
     "S06",
-    "UNION ALL · 빈 문자",
+    "UNION ALL with empty text",
     "SELECT count(*),sum(z) FROM (SELECT v z FROM f UNION ALL SELECT NULL)",
     "SELECT count(*),sum(z) FROM (SELECT v z FROM f UNION ALL SELECT '')",
     "30M+1",
 )
 pair(
     "J01",
-    "(+) · 조건 있는 외부 조인",
+    "(+) outer join with a predicate",
     "SELECT count(*),sum(b.k),sum(a.v) FROM f a LEFT JOIN dim b ON a.g=b.k AND b.flag=1",
     "SELECT count(*),sum(b.k),sum(a.v) FROM f a,dim b WHERE a.g=b.k(+) AND b.flag(+)=1",
 )
 pair(
     "J02",
-    "(+) · 역방향·연쇄",
+    "Reversed and chained (+) outer joins",
     "SELECT count(*),sum(b.k),sum(m.k) FROM f a LEFT JOIN dim b ON a.g=b.k LEFT JOIN dim m ON b.k=m.k AND m.flag=2",
     "SELECT count(*),sum(b.k),sum(m.k) FROM f a,dim b,dim m WHERE b.k(+)=a.g AND m.k(+)=b.k AND m.flag(+)=2",
 )
 pair(
     "J03",
-    "ROWNUM 투영",
+    "ROWNUM projection",
     "SELECT count(*),sum(rn),max(rn) FROM (SELECT row_number() OVER() rn FROM f)",
     "SELECT count(*),sum(rn),max(rn) FROM (SELECT rownum rn FROM f)",
 )
 pair(
     "J04",
-    "ROWNUM 제한",
+    "ROWNUM limit",
     "SELECT sum(id) FROM (SELECT id FROM f LIMIT 3000000)",
     "SELECT sum(id) FROM f WHERE rownum<=3000000",
     "30M→3M",
 )
 pair(
     "J05",
-    "ROWNUM · 정렬 후 상위 100",
+    "ROWNUM top 100 after sorting",
     "SELECT sum(id) FROM (SELECT id FROM f ORDER BY v,id LIMIT 100)",
     "SELECT sum(id) FROM (SELECT id FROM f ORDER BY v,id) WHERE rownum<=100",
     "30M→100",
@@ -221,12 +221,12 @@ for k, source in enumerate(
 ):
     pair(
         f"F{k+1:02}",
-        ["Parquet · 빈 문자열", "CSV · 기본 NULL", "CSV · 인용 빈 필드 유지"][k],
+        ["Empty strings in Parquet", "CSV default NULL handling", "CSV preserving quoted empty fields"][k],
         f"SELECT sum(id),count(txt),countif(strlen(txt)=0),countif(txt=' ') FROM {source}",
     )
 pair(
     "F04",
-    "Parquet · 명시적 NULL 정규화",
+    "Explicit NULL normalization in Parquet",
     f"SELECT sum(id),count(CASE WHEN strlen(txt)=0 THEN NULL ELSE txt END) FROM read_parquet('{DATA_DIR}/text.parquet')",
 )
 
@@ -235,38 +235,40 @@ def seconds(key, name, a, b=None):
     agg(key, name, f"sum(epoch({a})::BIGINT)", f"sum(epoch({b or a})::BIGINT)")
 
 
-seconds("D01", "DATE + 정수", "d+1")
+seconds("D01", "DATE plus an integer", "d+1")
 agg("D02", "DATE − DATE", "sum(d-DATE '2000-01-01')")
-seconds("D03", "문자 소수 일수 더하기", "d+INTERVAL 12 HOUR", "d+'0.5'")
-seconds("D04", "TIMESTAMP − 소수 일수", "t-INTERVAL 6 HOUR", "t-0.25")
-agg("D05", "시각 포함 DATE 일수 차", "sum(date_diff('second',d,dt))", "sum(round((dt-d)*86400)::BIGINT)")
-seconds("D06", "CAST AS DATE · 초 단위", "t::TIMESTAMP_S", "CAST(t AS DATE)")
+seconds("D03", "Adding fractional days from text", "d+INTERVAL 12 HOUR", "d+'0.5'")
+seconds("D04", "TIMESTAMP minus fractional days", "t-INTERVAL 6 HOUR", "t-0.25")
+agg("D05", "DATE difference including time of day", "sum(date_diff('second',d,dt))", "sum(round((dt-d)*86400)::BIGINT)")
+seconds("D06", "CAST AS DATE with second precision", "t::TIMESTAMP_S", "CAST(t AS DATE)")
 seconds("D07", "ADD_MONTHS", "d+INTERVAL 1 MONTH", "add_months(d,1)")
-seconds("D08", "ADD_MONTHS · 월말", "last_day(d+INTERVAL 1 MONTH)", "add_months(last_day(d),1)")
-seconds("D09", "LAST_DAY · 시각 보존", "last_day(d)+(t-d::TIMESTAMP)", "last_day(dt)")
+seconds("D08", "ADD_MONTHS at month end", "last_day(d+INTERVAL 1 MONTH)", "add_months(last_day(d),1)")
+seconds("D09", "LAST_DAY preserving time of day", "last_day(d)+(t-d::TIMESTAMP)", "last_day(dt)")
 seconds("D10", "NEXT_DAY", "date_trunc('week',d)+INTERVAL 7 DAY", "next_day(d,'MONDAY')")
 agg(
     "D11",
-    "MONTHS_BETWEEN · 소수",
+    "Fractional MONTHS_BETWEEN",
     "sum(date_diff('month',DATE '2000-01-01',d)*31+day(d)-1)",
     "sum(round(months_between(d,DATE '2000-01-01')*31)::BIGINT)",
 )
-seconds("D12", "TRUNC · 월", "date_trunc('month',t)", "trunc(t,'MM')")
-seconds("D13", "TRUNC · ISO 주", "date_trunc('week',t)", "trunc(t,'IW')")
-seconds("D14", "ROUND · 일", "date_trunc('day',t+INTERVAL 12 HOUR)", "round(t,'DD')")
-seconds("D15", "ROUND · 월", "date_trunc('month',d)+IF(day(d)>=16,INTERVAL 1 MONTH,INTERVAL 0 DAY)", "round(d,'MM')")
-agg("D16", "TRUNC · 숫자", "sum(trunc(n,1))")
+seconds("D12", "TRUNC to month", "date_trunc('month',t)", "trunc(t,'MM')")
+seconds("D13", "TRUNC to ISO week", "date_trunc('week',t)", "trunc(t,'IW')")
+seconds("D14", "ROUND to day", "date_trunc('day',t+INTERVAL 12 HOUR)", "round(t,'DD')")
+seconds(
+    "D15", "ROUND to month", "date_trunc('month',d)+IF(day(d)>=16,INTERVAL 1 MONTH,INTERVAL 0 DAY)", "round(d,'MM')"
+)
+agg("D16", "Numeric TRUNC", "sum(trunc(n,1))")
 agg(
     "D17",
-    "ORACLE_DATE · 날짜 전용 저장 대조",
+    "ORACLE_DATE against date-only storage",
     "sum(d-DATE '2000-01-01')::BIGINT",
     "sum(midnight-DATE '2000-01-01')::BIGINT",
 )
 seconds("I01", "DATE + HOUR", "d+INTERVAL '1' HOUR")
 seconds("I02", "TIMESTAMP + DAY", "t+INTERVAL '1' DAY")
 seconds("I03", "TIMESTAMP + MONTH", "t+INTERVAL '1' MONTH")
-seconds("I04", "YEAR TO MONTH 리터럴", "d+INTERVAL 14 MONTH", "d+INTERVAL '1-02' YEAR TO MONTH")
-seconds("I05", "DAY TO SECOND 리터럴", "t+INTERVAL '1 day 02:03:04'", "t+INTERVAL '1 02:03:04' DAY TO SECOND")
+seconds("I04", "YEAR TO MONTH literal", "d+INTERVAL 14 MONTH", "d+INTERVAL '1-02' YEAR TO MONTH")
+seconds("I05", "DAY TO SECOND literal", "t+INTERVAL '1 day 02:03:04'", "t+INTERVAL '1 02:03:04' DAY TO SECOND")
 seconds("I06", "NUMTODSINTERVAL", "to_seconds(v)", "numtodsinterval(v,'SECOND')")
 agg(
     "I07",
@@ -274,23 +276,23 @@ agg(
     "sum(date_part('year',to_months(v))*12+date_part('month',to_months(v)))",
     "sum(date_part('year',numtoyminterval(v,'MONTH'))*12+date_part('month',numtoyminterval(v,'MONTH')))",
 )
-seconds("I08", "INTERVAL 곱셈", "v*INTERVAL 1 SECOND")
-seconds("I09", "INTERVAL 덧셈·나눗셈", "(v*INTERVAL 2 SECOND+INTERVAL 2 SECOND)/2")
-seconds("I10", "시간 차 · DAY TO SECOND", "t-d::TIMESTAMP", "(t-d::TIMESTAMP) DAY(9) TO SECOND(3)")
+seconds("I08", "INTERVAL multiplication", "v*INTERVAL 1 SECOND")
+seconds("I09", "INTERVAL addition and division", "(v*INTERVAL 2 SECOND+INTERVAL 2 SECOND)/2")
+seconds("I10", "DAY TO SECOND difference", "t-d::TIMESTAMP", "(t-d::TIMESTAMP) DAY(9) TO SECOND(3)")
 agg(
     "I11",
-    "시간 차 · YEAR TO MONTH",
+    "YEAR TO MONTH difference",
     "sum(date_diff('month',DATE '2000-01-01',d))",
     "sum(date_part('year',(d-DATE '2000-01-01') YEAR(9) TO MONTH)*12+date_part('month',(d-DATE '2000-01-01') YEAR(9) TO MONTH))",
 )
 seconds(
     "I12",
-    "TO_DSINTERVAL · 동적 문자열",
+    "TO_DSINTERVAL with variable text",
     "CAST('1 day 02:03:'||lpad((v%60)::VARCHAR,2,'0') AS INTERVAL)",
     "to_dsinterval('1 02:03:'||lpad((v%60)::VARCHAR,2,'0'))",
 )
 seconds("I13", "TO_YMINTERVAL · ISO", "d+CAST((v%12)||' months' AS INTERVAL)", "d+to_yminterval('P'||(v%12)||'M')")
-seconds("I14", "시간대 포함 TIMESTAMP + INTERVAL", "(t AT TIME ZONE 'UTC')+INTERVAL '1' DAY")
+seconds("I14", "TIMESTAMP WITH TIME ZONE plus INTERVAL", "(t AT TIME ZONE 'UTC')+INTERVAL '1' DAY")
 for i, (col, fmt, model) in enumerate(
     [
         ("ymd", "%Y%m%d", "YYYYMMDD"),
@@ -304,25 +306,25 @@ for i, (col, fmt, model) in enumerate(
     seconds(f"M{i:02}", "TO_DATE · " + model, f"strptime({col},'{fmt}')", f"to_date({col},'{model}')")
 seconds("M06", "TO_TIMESTAMP", "strptime(stamp,'%Y-%m-%d %H:%M:%S')", "to_timestamp(stamp,'YYYY-MM-DD HH24:MI:SS')")
 hashed("M07", "TO_CHAR · YYYYMMDD", "strftime(d,'%Y%m%d')", "to_char(d,'YYYYMMDD')")
-hashed("M08", "TO_CHAR · 일시", "strftime(t,'%Y-%m-%d %H:%M:%S')", "to_char(t,'YYYY-MM-DD HH24:MI:SS')")
-hashed("M09", "TO_CHAR · ISO 주차", "strftime(d,'%G-%V')", "to_char(d,'IYYY-IW')")
+hashed("M08", "TO_CHAR date and time", "strftime(t,'%Y-%m-%d %H:%M:%S')", "to_char(t,'YYYY-MM-DD HH24:MI:SS')")
+hashed("M09", "TO_CHAR ISO week", "strftime(d,'%G-%V')", "to_char(d,'IYYY-IW')")
 hashed("M10", "TO_CHAR · FMDay", "strftime(d,'%A')", "to_char(d,'FMDay')")
 hashed(
     "M11",
-    "TO_CHAR · 한국어 요일",
+    "TO_CHAR Korean weekday",
     "['일요일','월요일','화요일','수요일','목요일','금요일','토요일'][dayofweek(d)+1]",
     "to_char(d,'DAY','NLS_DATE_LANGUAGE=KOREAN')",
 )
-hashed("M12", "TO_CHAR · 천단위 숫자", "printf('%,.2f',id+0.25)", "to_char(id+0.25,'FM99,999,990.00')")
+hashed("M12", "TO_CHAR thousands separators", "printf('%,.2f',id+0.25)", "to_char(id+0.25,'FM99,999,990.00')")
 hashed(
     "M13",
-    "TO_CHAR · NLS 숫자",
+    "TO_CHAR with NLS numeric characters",
     "replace(printf('%.2f',n),'.',',')",
     "to_char(n,'FM90D00','NLS_NUMERIC_CHARACTERS='',.''')",
 )
 hashed(
     "M14",
-    "TO_CHAR · FF3·고정 텍스트",
+    "TO_CHAR FF3 and fixed text",
     "strftime(t,'%Y-%m-%dT%H:%M:%S.%g')",
     "to_char(t,'YYYY-MM-DD\"T\"HH24:MI:SS.FF3')",
 )
@@ -346,13 +348,13 @@ for k, fn in enumerate(["max", "min"]):
     order = ["desc", "asc"][k]
     pair(
         f"A{k+2:02}",
-        f"{fn.upper()} KEEP · 동률",
+        f"{fn.upper()} KEEP with ties",
         f"SELECT sum(hash(g,z)) FROM (SELECT g,arg_min_null(x,create_sort_key(p,'desc nulls first',x,'{order} nulls last')) z FROM f GROUP BY g)",
         f"SELECT sum(hash(g,z)) FROM (SELECT g,{fn}(x) KEEP (DENSE_RANK LAST ORDER BY p) z FROM f GROUP BY g)",
     )
 pair(
     "A04",
-    "SUM KEEP · 동률",
+    "SUM KEEP with ties",
     "SELECT sum(hash(g,z)) FROM (SELECT g,sum(x) z FROM (SELECT g,x FROM f QUALIFY dense_rank() OVER(PARTITION BY g ORDER BY p DESC)=1) GROUP BY g)",
     "SELECT sum(hash(g,z)) FROM (SELECT g,sum(x) KEEP(DENSE_RANK LAST ORDER BY p) z FROM f GROUP BY g)",
 )
@@ -364,13 +366,13 @@ pair(
 )
 pair(
     "A06",
-    "KEEP OVER · 분석 합계",
+    "KEEP OVER partition total",
     "SELECT sum(z) FROM (SELECT sum(IF(p=mx,x,NULL)) OVER(PARTITION BY g) z FROM (SELECT g,p,x,max(p) OVER(PARTITION BY g) mx FROM f))",
     "SELECT sum(z) FROM (SELECT sum(x) KEEP(DENSE_RANK LAST ORDER BY p) OVER(PARTITION BY g) z FROM f)",
 )
 pair(
     "A07",
-    "LISTAGG · 순서 지정",
+    "Ordered LISTAGG",
     "SELECT sum(hash(g,z)) FROM (SELECT g,listagg(c,',' ORDER BY id) z FROM f GROUP BY g)",
     "SELECT sum(hash(g,z)) FROM (SELECT g,listagg(c,',') WITHIN GROUP (ORDER BY id) z FROM f GROUP BY g)",
 )
@@ -382,13 +384,13 @@ pair(
 )
 pair(
     "A09",
-    "LISTAGG OVER · 구분자 생략",
+    "LISTAGG OVER without a delimiter",
     "SELECT sum(hash(id,z)) FROM (SELECT id,listagg(c,'' ORDER BY id) OVER(PARTITION BY id//32) z FROM f)",
     "SELECT sum(hash(id,z)) FROM (SELECT id,listagg(c) WITHIN GROUP (ORDER BY id) OVER(PARTITION BY id//32) z FROM f)",
 )
 pair(
     "A10",
-    "LISTAGG · 빈 구분자",
+    "LISTAGG with an empty delimiter",
     "SELECT sum(hash(g,z)) FROM (SELECT g,listagg(c,'' ORDER BY id) z FROM f GROUP BY g)",
     "SELECT sum(hash(g,z)) FROM (SELECT g,listagg(c,'' ORDER BY id) z FROM f GROUP BY g)",
 )
@@ -417,13 +419,28 @@ window(
     "nth_value(x,2 IGNORE NULLS) OVER(PARTITION BY g ORDER BY id DESC ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)",
     "nth_value(x,2) FROM LAST IGNORE NULLS",
 )
-agg("R01", "가상 RANK", "1+count(*) FILTER(WHERE x<42)", "rank(42) WITHIN GROUP(ORDER BY x)")
-agg("R02", "가상 DENSE_RANK", "1+count(DISTINCT x) FILTER(WHERE x<42)", "dense_rank(42) WITHIN GROUP(ORDER BY x)")
-agg("R03", "가상 PERCENT_RANK", "count(*) FILTER(WHERE x<42)/count(*)", "percent_rank(42) WITHIN GROUP(ORDER BY x)")
-agg("R04", "가상 CUME_DIST", "(1+count(*) FILTER(WHERE x<=42))/(1+count(*))", "cume_dist(42) WITHIN GROUP(ORDER BY x)")
+agg("R01", "Hypothetical RANK", "1+count(*) FILTER(WHERE x<42)", "rank(42) WITHIN GROUP(ORDER BY x)")
+agg(
+    "R02",
+    "Hypothetical DENSE_RANK",
+    "1+count(DISTINCT x) FILTER(WHERE x<42)",
+    "dense_rank(42) WITHIN GROUP(ORDER BY x)",
+)
+agg(
+    "R03",
+    "Hypothetical PERCENT_RANK",
+    "count(*) FILTER(WHERE x<42)/count(*)",
+    "percent_rank(42) WITHIN GROUP(ORDER BY x)",
+)
+agg(
+    "R04",
+    "Hypothetical CUME_DIST",
+    "(1+count(*) FILTER(WHERE x<=42))/(1+count(*))",
+    "cume_dist(42) WITHIN GROUP(ORDER BY x)",
+)
 agg(
     "R05",
-    "복합 키 가상 DENSE_RANK",
+    "Hypothetical DENSE_RANK with multiple keys",
     "1+count(DISTINCT row(p,x)) FILTER(WHERE p<42 OR (p=42 AND (x>30 OR x IS NULL)))",
     "dense_rank(42,30) WITHIN GROUP(ORDER BY p,x DESC NULLS FIRST)",
 )
@@ -432,19 +449,19 @@ agg(
 )
 agg(
     "R07",
-    "WIDTH_BUCKET · 정수",
+    "WIDTH_BUCKET with integers",
     "sum(CASE WHEN v<0 THEN 0 WHEN v>=90 THEN 10 ELSE floor(v/10)+1 END)::BIGINT",
     "sum(width_bucket(v,0,90,9))",
 )
 agg(
     "R08",
-    "WIDTH_BUCKET · 소수 내림차순",
+    "WIDTH_BUCKET with descending decimals",
     "sum(CASE WHEN n>90 THEN 0 WHEN n<=0 THEN 10 ELSE floor((90-n)/10)+1 END)::BIGINT",
     "sum(width_bucket(n,90,0,9))",
 )
 agg(
     "R09",
-    "WIDTH_BUCKET · 날짜",
+    "WIDTH_BUCKET with dates",
     "sum(CASE WHEN d<DATE '2000-01-01' THEN 0 WHEN d>=DATE '2020-01-01' THEN 6 ELSE floor((d-DATE '2000-01-01')*5/7305)+1 END)::BIGINT",
     "sum(width_bucket(d,DATE '2000-01-01',DATE '2020-01-01',5))",
 )
@@ -452,17 +469,17 @@ agg(
 # Extra controls isolate representation, full calendar rules, interval materialization and native SQL.
 agg(
     "D18",
-    "MONTHS_BETWEEN · 월말 규칙 대조",
+    "MONTHS_BETWEEN with month-end rules",
     "sum(round((date_diff('month',DATE '2000-01-31',d)+CASE WHEN day(d)=31 OR d=last_day(d) THEN 0 ELSE (day(d)-31)/31.0 END)*31)::BIGINT)",
     "sum(round(months_between(d,DATE '2000-01-31')*31)::BIGINT)",
 )
 agg(
     "I15",
-    "YEAR TO MONTH · INTERVAL 생성 대조",
+    "YEAR TO MONTH with INTERVAL construction on both sides",
     "sum(date_part('year',to_months(date_diff('month',DATE '2000-01-01',d)::INTEGER))*12+date_part('month',to_months(date_diff('month',DATE '2000-01-01',d)::INTEGER)))",
     CASES['I11'][2].removeprefix("SELECT ").removesuffix(" FROM f"),
 )
-hashed("I16", "NUMTOYMINTERVAL · 생성만", "to_months(v)", "numtoyminterval(v,'MONTH')")
+hashed("I16", "NUMTOYMINTERVAL construction only", "to_months(v)", "numtoyminterval(v,'MONTH')")
 pair(
     "N01",
     "ROLLUP, GROUPING_ID",
@@ -470,11 +487,11 @@ pair(
 )
 pair(
     "N02",
-    "CUBE · 다차원 소계",
+    "CUBE subtotals across dimensions",
     "SELECT sum(hash(g,p,gid,z)) FROM (SELECT g,p,grouping_id(g,p) gid,sum(v) z FROM f GROUP BY CUBE(g,p))",
 )
 pair("N03", "PIVOT", "SELECT sum(hash(g,a,b,c)) FROM (PIVOT f ON p IN (0 AS a,1 AS b,2 AS c) USING sum(v) GROUP BY g)")
-pair("N04", "MEDIAN · 중앙값", "SELECT sum(hash(g,z)) FROM (SELECT g,median(v) z FROM f GROUP BY g)")
+pair("N04", "MEDIAN", "SELECT sum(hash(g,z)) FROM (SELECT g,median(v) z FROM f GROUP BY g)")
 pair(
     "N05",
     "NTILE, ROW_NUMBER, RANK, DENSE_RANK",
@@ -490,34 +507,34 @@ pair(
     "GROUPING SETS",
     "SELECT sum(hash(g,p,gid,z)) FROM (SELECT g,p,grouping_id(g,p) gid,sum(v) z FROM f GROUP BY GROUPING SETS((g),(p),()))",
 )
-pair("S07", "EXCEPT · 동종 타입", "SELECT sum(v) FROM (SELECT v FROM f EXCEPT SELECT 42)")
+pair("S07", "EXCEPT with matching types", "SELECT sum(v) FROM (SELECT v FROM f EXCEPT SELECT 42)")
 pair(
     "J07",
-    "(+) · 인라인 뷰",
+    "(+) with an inline view",
     "SELECT sum(a.v),count(b.k) FROM f a LEFT JOIN (SELECT k FROM dim WHERE flag=2) b ON a.g=b.k",
     "SELECT sum(a.v),count(b.k) FROM f a,(SELECT k FROM dim WHERE flag=2) b WHERE a.g=b.k(+)",
 )
 pair(
     "C12",
-    "숫자 묵시 변환 · NVL2",
+    "Implicit numeric conversion in NVL2",
     "SELECT sum(coalesce(x,0)+CASE WHEN x IS NOT NULL THEN 1 ELSE 3 END) FROM f",
     "SELECT sum(nvl(x,'0')+nvl2(x,1,'3')) FROM f",
 )
 pair(
     "D19",
-    "ORACLE_DATE · 동일 초 저장 대조",
+    "ORACLE_DATE with matching second precision",
     "SELECT sum((epoch(midnight)-epoch(TIMESTAMP '2000-01-01'))/86400)::BIGINT FROM f",
     "SELECT sum(midnight-DATE '2000-01-01')::BIGINT FROM f",
 )
 pair(
     "D20",
-    "ORACLE_DATE · 초 단위 필터",
+    "ORACLE_DATE filter at second precision",
     "SELECT sum(id) FROM f WHERE dt>=TIMESTAMP_S '2010-01-01'",
     "SELECT sum(id) FROM f WHERE dt>=CAST('2010-01-01' AS ORACLE_DATE)",
 )
 pair(
     "H01",
-    "CONNECT BY PRIOR · 순환 검사",
+    "CONNECT BY PRIOR with cycle detection",
     """WITH RECURSIVE src AS MATERIALIZED (SELECT *,row_number() OVER () AS rid FROM org),
        walk(id,lvl,trail) AS (SELECT id,1,[rid] FROM src WHERE mgr IS NULL UNION ALL
        SELECT o.id,w.lvl+1,CASE WHEN list_contains(w.trail,o.rid) THEN error('cycle') ELSE list_append(w.trail,o.rid) END
@@ -554,7 +571,11 @@ def tree_checksum(sql):
 
 
 pair(
-    "H02", "NOCYCLE · 루트·부모·경로·리프·순환·형제 정렬", tree_checksum(ref_tree), tree_checksum(oracle_tree), "1M×30"
+    "H02",
+    "NOCYCLE with root, parent, path, leaf and cycle flags and sibling order",
+    tree_checksum(ref_tree),
+    tree_checksum(oracle_tree),
+    "1M×30",
 )
 
 # COPY and INSERT target temporary tables. Include writing and the verification scan.
@@ -568,7 +589,7 @@ for k, (ext, fmt) in enumerate([("csv", "CSV, HEADER"), ("parquet", "PARQUET")])
     pair(f"F{k+5:02}", "COPY FROM " + ext.upper(), load_and_check("VARCHAR"), load_and_check("VARCHAR2(64)"))
 pair(
     "F07",
-    "INSERT · 파일 정규화",
+    "INSERT with file input normalization",
     f"""CREATE OR REPLACE TEMP TABLE staging(id INTEGER,txt VARCHAR);
 INSERT INTO staging SELECT id,CASE WHEN strlen(txt)=0 THEN NULL ELSE txt END FROM read_parquet('{DATA_DIR}/text.parquet');
 SELECT count(*),count(txt),countif(strlen(txt)=0),countif(txt=' ') FROM staging""",
@@ -581,26 +602,26 @@ def block(query, i):
 
 pair(
     "P01",
-    "빈 문자열 매개변수 · NVL",
+    "NVL with a bound empty string",
     "PREPARE stmt AS SELECT sum(hash(coalesce($1::VARCHAR,c))) FROM f;\nEXECUTE stmt(NULL)",
     "PREPARE stmt AS SELECT sum(hash(nvl($1::VARCHAR2(4),c))) FROM f;\nEXECUTE stmt('')",
 )
 pair(
     "P02",
-    "ROWNUM · 바인드 상한",
+    "ROWNUM with a bound limit",
     "PREPARE stmt AS SELECT sum(id) FROM (SELECT id FROM f LIMIT $1);\nEXECUTE stmt(3000000)",
     "PREPARE stmt AS SELECT sum(id) FROM f WHERE rownum<=$1;\nEXECUTE stmt(3000000)",
     "30M→3M",
 )
 pair(
     "P03",
-    "CONNECT BY LEVEL · 바인드 상한",
+    "CONNECT BY LEVEL with a bound limit",
     "PREPARE stmt AS SELECT sum(i::INTEGER) FROM generate_series(1,$1) u(i);\nEXECUTE stmt(30000000)",
     "PREPARE stmt AS SELECT sum(level) FROM dual CONNECT BY level<=$1;\nEXECUTE stmt(30000000)",
 )
 pair(
     "P04",
-    "재귀 CTE · 빈 문자열 앵커",
+    "Recursive CTE with an empty string anchor",
     """WITH RECURSIVE r(j,s) AS (SELECT 1,NULL::VARCHAR FROM f WHERE id<=10000000
      UNION ALL SELECT j+1,concat(s,'x') FROM r WHERE j<3) SELECT count(*),count(s),sum(length(s)) FROM r""",
     """WITH RECURSIVE r(j,s) AS (SELECT 1,'' FROM f WHERE id<=10000000
@@ -609,30 +630,30 @@ pair(
 )
 pair(
     "P05",
-    "NVL2 · 단락 평가",
+    "NVL2 short-circuit evaluation",
     "SELECT sum(CASE WHEN v IS NOT NULL THEN id ELSE error('unused') END) FROM f",
     "SELECT sum(nvl2(v,id,error('unused'))) FROM f",
 )
-seconds("M15", "TO_DATE · 기본 변환", "iso::TIMESTAMP_S", "to_date(iso)")
-hashed("M16", "TO_CHAR · 기본 변환", "v::VARCHAR", "to_char(v)")
-agg("M17", "TRUNC · 숫자 문자열 자릿수", "sum(trunc(n,1))", "sum(trunc(n,'1'))")
-seconds("D21", "역순 일수 + DATE", "d+INTERVAL 6 HOUR", "0.25+d")
+seconds("M15", "TO_DATE default conversion", "iso::TIMESTAMP_S", "to_date(iso)")
+hashed("M16", "TO_CHAR default conversion", "v::VARCHAR", "to_char(v)")
+agg("M17", "TRUNC with precision supplied as text", "sum(trunc(n,1))", "sum(trunc(n,'1'))")
+seconds("D21", "Days plus DATE", "d+INTERVAL 6 HOUR", "0.25+d")
 seconds("I17", "INTERVAL − INTERVAL", "v*INTERVAL 1 SECOND-INTERVAL 1 SECOND")
 seconds(
     "I18",
-    "문자열 월·일 간격",
+    "Year-month and day-time intervals from text",
     "t+INTERVAL '1 year 2 months'+INTERVAL '1 day 02:03:04'",
     "t+to_yminterval('1-02')+to_dsinterval('1 02:03:04')",
 )
 pair(
     "R10",
-    "WIDTH_BUCKET · 숫자 문자열",
+    "WIDTH_BUCKET with numeric strings",
     "SELECT sum(CASE WHEN v<0 THEN 0 WHEN v>=90 THEN 10 ELSE floor(v/10)+1 END)::BIGINT FROM f",
     "SELECT sum(width_bucket(v,'0','90',9)) FROM f",
 )
 pair(
     "R11",
-    "STDDEV, VARIANCE · 단건 포함 소그룹",
+    "STDDEV and VARIANCE for small groups including singletons",
     "SELECT sum(hash(j,round(a,5),round(b,5))) FROM (SELECT id//10 j,coalesce(stddev_samp(v),0) a,coalesce(var_samp(v),0) b FROM f GROUP BY j)",
     "SELECT sum(hash(j,round(a,5),round(b,5))) FROM (SELECT id//10 j,stddev(v) a,variance(v) b FROM f GROUP BY j)",
 )
@@ -640,19 +661,19 @@ pair(
 # Diagnostic controls vary only the reference predicate, storage units or display language.
 agg(
     "R12",
-    "CUME_DIST · 전개식 대조",
+    "CUME_DIST with an expanded control expression",
     "(1+count(*) FILTER(WHERE x<42 OR x IS NOT DISTINCT FROM 42))/(1+count(*))",
     "cume_dist(42) WITHIN GROUP(ORDER BY x)",
 )
 agg(
     "R13",
-    "WIDTH_BUCKET · DATE를 일수로 환산",
+    "WIDTH_BUCKET with dates expressed as day offsets",
     CASES['R09'][1].removeprefix("SELECT ").removesuffix(" FROM f"),
     "sum(width_bucket(d-DATE '2000-01-01',0,7305,5))",
 )
 hashed(
     "M18",
-    "TO_CHAR · 영어 요일 직접 조회",
+    "TO_CHAR against an English weekday lookup",
     "['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][dayofweek(d)+1]",
     "to_char(d,'FMDay')",
 )
