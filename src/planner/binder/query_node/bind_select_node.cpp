@@ -38,6 +38,10 @@
 #include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
 #include "duckdb/main/settings.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "oracle_rownum.hpp"
+#endif
 
 namespace duckdb {
 
@@ -612,6 +616,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 	// first visit the WHERE clause
 	// the WHERE clause happens before the GROUP BY, PROJECTION or HAVING clauses
+#ifdef DUCKDB_ORACLE_COMPAT
+	auto rownum_limit = oracle_compat::ExtractRowNum(statement.where_clause, bind_context, bind_state.alias_map);
+#endif
 	if (statement.where_clause) {
 		ColumnAliasBinder alias_binder(bind_state);
 		WhereBinder where_binder(*this, context, alias_binder);
@@ -619,6 +626,14 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		auto where_clause = where_binder.Bind(condition);
 		result.from_table.plan = PlanFilter(std::move(where_clause), std::move(result.from_table.plan));
 	}
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (rownum_limit) {
+		auto bound = BindLimitValue(order_binder, std::move(rownum_limit), LimitValueType::ROW_COUNT, false);
+		auto limit = make_uniq<LogicalLimit>(std::move(bound), BoundLimitNode());
+		limit->AddChild(std::move(result.from_table.plan));
+		result.from_table.plan = std::move(limit);
+	}
+#endif
 
 	auto &group_expressions = statement.groups.group_expressions;
 

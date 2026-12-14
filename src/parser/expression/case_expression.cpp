@@ -82,6 +82,16 @@ string CaseExpression::ToString() const {
 			}
 			result += " WHEN (" + condition + ") THEN (" + arm.then_expr->ToString() + ")";
 		}
+#ifdef DUCKDB_ORACLE_COMPAT
+	} else if (case_operand &&
+	           simple_checks.front().when.front().comparison_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+		// Render the original spelling so stored views and translated joins round-trip.
+		result = "DECODE(" + case_operand->ToString();
+		for (auto &check : simple_checks) {
+			result += ", " + check.when.front().expression->ToString() + ", " + check.then_expr->ToString();
+		}
+		return result + ", " + else_expr->ToString() + ")";
+#endif
 	} else if (case_operand) {
 		result = "CASE (" + case_operand->ToString() + ")";
 		for (auto &check : simple_checks) {
@@ -139,6 +149,14 @@ void CaseExpression::VerifyShape() const {
 			throw SerializationException("Missing simple CASE comparison");
 		}
 		for (auto &test : check.when) {
+#ifdef DUCKDB_ORACLE_COMPAT
+			if (simple_checks.front().when.front().comparison_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+				if (check.when.size() != 1 || test.comparison_type != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+					throw SerializationException("Invalid DECODE comparison");
+				}
+				continue;
+			}
+#endif
 			if (test.comparison_type < ExpressionType::COMPARE_EQUAL ||
 			    test.comparison_type > ExpressionType::COMPARE_GREATERTHANOREQUALTO) {
 				throw SerializationException("Invalid simple CASE comparison operator");

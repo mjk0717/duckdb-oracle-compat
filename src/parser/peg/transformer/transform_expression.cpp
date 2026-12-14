@@ -144,16 +144,45 @@ static unique_ptr<ParsedExpression> TransformParserFunctionRewrite(const string 
 }
 
 #ifdef DUCKDB_ORACLE_COMPAT
-// Build the same nodes as COALESCE and searched CASE without expanding a catalog macro.
+// A simple CASE lets the binder share a volatile operand between the search terms.
+static unique_ptr<ParsedExpression> TransformOracleDecode(vector<FunctionArgument> &args) {
+	auto result = make_uniq<CaseExpression>();
+	auto operand = std::move(args[0].GetExpressionMutable());
+	if (args.size() <= 4) {
+		CaseCheck check;
+		check.when_expr = make_uniq<ComparisonExpression>(ExpressionType::COMPARE_NOT_DISTINCT_FROM, std::move(operand),
+		                                                  std::move(args[1].GetExpressionMutable()));
+		check.then_expr = std::move(args[2].GetExpressionMutable());
+		result->CaseChecksMutable().push_back(std::move(check));
+	} else {
+		result->CaseOperandMutable() = std::move(operand);
+		for (idx_t i = 1; i + 1 < args.size(); i += 2) {
+			SimpleCaseCheck arm;
+			arm.when.push_back({ExpressionType::COMPARE_NOT_DISTINCT_FROM, std::move(args[i].GetExpressionMutable())});
+			arm.then_expr = std::move(args[i + 1].GetExpressionMutable());
+			result->SimpleChecksMutable().push_back(std::move(arm));
+		}
+	}
+	if (args.size() % 2 == 0) {
+		result->ElseMutable() = std::move(args.back().GetExpressionMutable());
+	} else {
+		result->ElseMutable() = ConstantExpression::Null();
+	}
+	return std::move(result);
+}
+
 static unique_ptr<ParsedExpression> TransformOracleNullFunction(const string &name, vector<FunctionArgument> &args) {
 	const bool is_nvl = name == "nvl";
-	if (args.size() != (is_nvl ? 2U : 3U)) {
+	if (name == "decode" ? args.size() > 255 : args.size() != (is_nvl ? 2U : 3U)) {
 		throw ParserException("Wrong number of arguments to %s", name);
 	}
 	for (const auto &arg : args) {
 		if (arg.HasName()) {
 			throw ParserException("Named arguments are not supported in %s", name);
 		}
+	}
+	if (name == "decode") {
+		return TransformOracleDecode(args);
 	}
 	auto first = std::move(args[0].GetExpressionMutable());
 	auto second = std::move(args[1].GetExpressionMutable());
@@ -327,7 +356,8 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 
 #ifdef DUCKDB_ORACLE_COMPAT
 	// Leave schema-qualified names to normal function lookup.
-	if (qualified_function.Path().size() == 1 && (lowercase_name == "nvl" || lowercase_name == "nvl2")) {
+	if (qualified_function.Path().size() == 1 && (lowercase_name == "nvl" || lowercase_name == "nvl2" ||
+	                                              (lowercase_name == "decode" && function_children.size() >= 3))) {
 		if (distinct || !order_modifier->orders.empty() || filter_expr || over_clause || export_clause ||
 		    function_expression_arguments.has_ignore_nulls) {
 			throw ParserException("Aggregate and window modifiers are not supported in %s", lowercase_name);

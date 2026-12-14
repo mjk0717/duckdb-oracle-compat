@@ -3,9 +3,13 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/function/type_constructor.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner_extension.hpp"
 
 namespace duckdb {
 namespace {
@@ -63,6 +67,28 @@ void RegisterDual(ExtensionLoader &loader) {
 	catalog.CreateView(CatalogTransaction::GetSystemTransaction(db), view);
 }
 
+// The binder consults value functions only after local column and alias resolution.
+GetSQLValueFunctionReturnType OracleValueFunction(PlannerExtensionInput &, const string &name,
+                                                  unique_ptr<ParsedExpression> &result) {
+	vector<unique_ptr<ParsedExpression>> args;
+	if (StringUtil::CIEquals(name, "rownum")) {
+		auto window = make_uniq<WindowExpression>("system", "main", "row_number");
+		window->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
+		window->WindowEndMutable() = WindowBoundary::CURRENT_ROW_RANGE;
+		result = std::move(window);
+	} else if (StringUtil::CIEquals(name, "systimestamp")) {
+		result = make_uniq<FunctionExpression>(Identifier("get_current_timestamp"), std::move(args));
+	} else if (StringUtil::CIEquals(name, "sysdate")) {
+		vector<unique_ptr<ParsedExpression>> empty;
+		args.push_back(ConstantExpression::String("second"));
+		args.push_back(make_uniq<FunctionExpression>(Identifier("current_localtimestamp"), std::move(empty)));
+		result = make_uniq<FunctionExpression>(Identifier("date_trunc"), std::move(args));
+	} else {
+		return GetSQLValueFunctionReturnType::CONTINUE_BINDING;
+	}
+	return GetSQLValueFunctionReturnType::FINISH_BINDING;
+}
+
 void LoadOracleCompat(ExtensionLoader &loader) {
 	loader.SetDescription("Oracle type names and DUAL for the Oracle SQL compatibility build");
 	RegisterNumber(loader);
@@ -72,6 +98,9 @@ void LoadOracleCompat(ExtensionLoader &loader) {
 	loader.RegisterType("binary_double", LogicalType::DOUBLE);
 
 	RegisterDual(loader);
+	PlannerExtension planner;
+	planner.get_sql_value_function = OracleValueFunction;
+	PlannerExtension::Register(DBConfig::GetConfig(loader.GetDatabaseInstance()), std::move(planner));
 }
 
 } // namespace

@@ -1,0 +1,120 @@
+# name: extension/oracle_compat/test/sql/oracle_join.test
+# description: Oracle outer joins, query blocks and set difference
+# group: [oracle_compat]
+
+require oracle_compat
+
+statement ok
+CREATE TABLE a AS SELECT * FROM (VALUES (1,'A'), (2,'B'), (3,'C')) v(id,n);
+
+statement ok
+CREATE TABLE b AS SELECT * FROM (VALUES (1,'Y'), (2,'N'), (4,'Z')) v(id,fl);
+
+# A condition marked on the optional side belongs in ON.
+query IT
+SELECT a.id,b.fl FROM a,b WHERE a.id = b.id(+) AND b.fl(+) = 'Y' ORDER BY 1;
+----
+1	Y
+2	NULL
+3	NULL
+
+query IT
+SELECT a.id,b.fl FROM a,b WHERE a.id = b.id(+) AND b.fl = 'Y' ORDER BY 1;
+----
+1	Y
+
+query ITIT
+SELECT * FROM a,b WHERE a.id(+)=b.id ORDER BY b.id;
+----
+1	A	1	Y
+2	B	2	N
+NULL	NULL	4	Z
+
+query ITT
+SELECT a.id, b.fl, c.n FROM a,b,a c
+WHERE a.id=b.id(+) AND b.id=c.id(+) AND a.id BETWEEN 2 AND 3 ORDER BY 1;
+----
+2	N	B
+3	NULL	NULL
+
+query IT
+WITH x AS (SELECT * FROM a)
+SELECT x.id, y.fl FROM x, (SELECT * FROM b) y
+WHERE (y.id ( + ) = x.id AND lower(y.fl(+)) = 'y') ORDER BY 1;
+----
+1	Y
+2	NULL
+3	NULL
+
+statement ok
+PREPARE outer_params AS SELECT a.id,b.fl FROM a,b
+WHERE a.id>=? AND a.id=b.id(+) AND b.fl(+)=? ORDER BY a.id;
+
+query IT
+EXECUTE outer_params(2, 'N');
+----
+2	N
+3	NULL
+
+query I
+SELECT coalesce((SELECT count(*) FROM a,b WHERE a.id=b.id(+)), 0);
+----
+3
+
+query II nosort oracle_outer_plan
+EXPLAIN (FORMAT JSON) SELECT a.id, b.fl FROM a LEFT JOIN b ON a.id=b.id AND b.fl='Y' WHERE a.id<3;
+----
+
+query II nosort oracle_outer_plan
+EXPLAIN (FORMAT JSON) SELECT a.id, b.fl FROM a,b WHERE a.id=b.id(+) AND b.fl(+)='Y' AND a.id<3;
+----
+
+query I
+SELECT id FROM a MINUS SELECT id FROM b;
+----
+3
+
+query I
+SELECT 1 UNION ALL SELECT 1 MINUS ALL SELECT 1;
+----
+1
+
+query I
+(SELECT 1) MINUS (SELECT 2);
+----
+1
+
+query TT
+SELECT '(+) minus connect by' AS "minus", 'a.id=b.id(+)' FROM dual;
+----
+(+) minus connect by	a.id=b.id(+)
+
+statement error
+SELECT * FROM a,b WHERE a.id(+)=b.id(+);
+----
+cannot mark both sides
+
+statement error
+SELECT * FROM a,b WHERE a.id=b.id(+) OR a.id=1;
+----
+cannot be combined with OR
+
+statement error
+SELECT * FROM a,b WHERE a.id=b.id(+) AND b.fl(+) IN ('Y', 'N');
+----
+cannot be combined with OR
+
+statement error
+SELECT * FROM a,b WHERE a.id=b.id(+) AND a.id(+)=b.id;
+----
+Circular dependency
+
+statement error
+SELECT * FROM a JOIN b ON a.id=b.id WHERE a.id=b.id(+);
+----
+Cannot mix ANSI JOIN
+
+statement error
+SELECT * FROM a,b WHERE a.id=id(+);
+----
+Qualify the (+) column

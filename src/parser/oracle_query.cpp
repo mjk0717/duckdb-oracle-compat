@@ -1,0 +1,197 @@
+#include "oracle_query.hpp"
+
+#include "duckdb/parser/peg/compiled_grammar.hpp"
+#include "duckdb/parser/peg/syntax_error.hpp"
+#include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
+#include "duckdb/parser/peg/transformer/peg_transformer.hpp"
+
+namespace duckdb {
+namespace oracle_compat {
+
+// Enter only after a native grammar miss. Never dispatch generated SQL through extensions or this fallback again.
+unique_ptr<SQLStatement> Query::ParseNative(const string &sql) const {
+	ParserTokenizerBehavior behavior(sql);
+	grammar.GetTokenizer().TokenizeInput(behavior);
+	TokenIterator it(behavior);
+	optional_idx failure;
+	auto stmt = PEGTransformerFactory::TransformTopLevelStatement(it, options, grammar, failure);
+	if (failure.IsValid()) {
+		throw PEGSyntaxError::Create(it, 0, failure.GetIndex(), grammar, options);
+	}
+	if (!stmt || it.HasMoreStatements()) {
+		throw ParserException("Expected a single statement in Oracle SQL translation");
+	}
+	return stmt;
+}
+
+string Query::Text(idx_t start, idx_t end) const {
+	string result;
+	for (idx_t i = start; i < end; i++) {
+		if (!parts[i].text.empty()) {
+			if (!result.empty() && !parts[i].adjacent) {
+				result += ' ';
+			}
+			result += parts[i].text;
+		}
+	}
+	return result;
+}
+
+string Query::Select(idx_t begin, idx_t end) {
+	idx_t from = end, where = end, start = end, connect = end, tail = end;
+	bool outer = false;
+	for (idx_t i = begin + 1; i < end; i = Next(i)) {
+		if (Is(i, "from") && from == end && !Is(i - 1, "distinct")) {
+			from = i;
+		} else if (Is(i, "where") && where == end) {
+			where = i;
+		} else if (Is(i, "start") && Is(i + 1, "with")) {
+			start = i;
+		} else if (Is(i, "connect") && Is(i + 1, "by")) {
+			connect = i;
+		} else if ((Is(i, "group") && Is(i + 1, "by")) ||
+		           (Is(i, "order") && (Is(i + 1, "by") || Is(i + 1, "siblings"))) || Is(i, "having") ||
+		           Is(i, "qualify") || Is(i, "limit") || Is(i, "offset") || Is(i, "fetch")) {
+			tail = i;
+			break;
+		}
+	}
+	for (idx_t i = begin; i + 2 < end; i++) {
+		if (Is(i, "(") && Is(i + 1, "+") && Is(i + 2, ")")) {
+			if (i <= where || i >= MinValue(tail, MinValue(start, connect))) {
+				throw ParserException("Oracle (+) is only supported in WHERE predicates");
+			}
+			outer = true;
+		}
+	}
+	JoinSQL joined;
+	if (outer) {
+		changed = true;
+		if (from >= where) {
+			throw ParserException("Oracle (+) requires a FROM list");
+		}
+		joined = OuterJoin(begin, from, where, MinValue(tail, MinValue(start, connect)));
+	}
+	if (connect != end) {
+		changed = true;
+		return Hierarchy(begin, from, where, start, connect, tail, end, joined);
+	}
+	if (outer) {
+		return Text(begin, from) + " FROM " + joined.source + joined.filter + " " + Text(tail, end);
+	}
+	return Text(begin, end);
+}
+
+string Query::Rewrite(idx_t begin, idx_t end, idx_t depth) {
+	if (depth > 64) {
+		throw ParserException("Oracle query nesting is too deep");
+	}
+	// Rewrite inner query blocks independently. Leave ordinary expression parentheses intact.
+	for (idx_t i = begin; i < end; i++) {
+		if (!Is(i, "(")) {
+			continue;
+		}
+		const auto close = parts[i].close;
+		if (Is(i + 1, "select") || Is(i + 1, "with")) {
+			parts[i].text = "(" + Rewrite(i + 1, close, depth + 1) + ")";
+			parts[i].key = "subquery";
+			for (idx_t j = i + 1; j <= close; j++) {
+				parts[j].key.clear();
+				parts[j].text.clear();
+			}
+			i = close;
+		}
+	}
+	string result;
+	idx_t block = begin;
+	bool in_select = false;
+	for (idx_t i = begin; i < end; i = Next(i)) {
+		if (Is(i, "select") && !in_select) {
+			if (i > block) {
+				result += Text(block, i) + " ";
+			}
+			block = i;
+			in_select = true;
+		} else if ((in_select && (Is(i, "union") || Is(i, "except") || Is(i, "intersect"))) ||
+		           (Is(i, "minus") && i > block && (in_select || Is(block, "subquery") || Is(block, "values")) &&
+		            (Is(i + 1, "select") || Is(i + 1, "all") || Is(i + 1, "subquery") || Is(i + 1, "values")))) {
+			changed |= Is(i, "minus");
+			result += (in_select ? Select(block, i) : Text(block, i)) + " " +
+			          (Is(i, "minus") ? "EXCEPT" : parts[i].text) + " ";
+			block = i + 1;
+			in_select = false;
+		}
+	}
+	return result + (in_select ? Select(block, end) : Text(block, end));
+}
+
+unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options, const CompiledGrammar &grammar) {
+	const auto start = tokens.Position();
+	auto end = start;
+	bool candidate = false;
+	for (; end < tokens.Size(); end++) {
+		const auto &token = tokens.GetToken(end);
+		if (token.type == TokenType::TERMINATOR || token.type == TokenType::END_OF_INPUT) {
+			break;
+		}
+		if (end > start && ((StringUtil::CIEquals(token.text, "by") &&
+		                     StringUtil::CIEquals(tokens.GetToken(end - 1).text, "connect")) ||
+		                    StringUtil::CIEquals(token.text, "minus") ||
+		                    (end >= start + 2 && token.text == ")" && tokens.GetToken(end - 1).text == "+" &&
+		                     tokens.GetToken(end - 2).text == "("))) {
+			candidate = true;
+		}
+	}
+	if (!candidate) {
+		return nullptr;
+	}
+	Query query {options, grammar, {}};
+	auto &parts = query.parts;
+	vector<idx_t> open;
+	idx_t parameter = 0;
+	bool explicit_parameter = false;
+	for (idx_t i = start; i < end; i++) {
+		const auto &token = tokens.GetToken(i);
+		const auto &raw = token.text;
+		const auto index = parts.size();
+		const bool adjacent =
+		    i > start && tokens.GetToken(i - 1).offset + tokens.GetToken(i - 1).length == token.offset;
+		parts.push_back({raw, StringUtil::Lower(raw), adjacent, index});
+		if (raw == "(") {
+			open.push_back(index);
+		} else if (raw == ")") {
+			if (open.empty()) {
+				return nullptr;
+			}
+			parts[open.back()].close = index;
+			open.pop_back();
+		} else if (raw == "?") {
+			// Predicate movement must not reorder anonymous parameter slots.
+			parts.back().text = "$" + to_string(++parameter);
+		} else if (!raw.empty() && raw[0] == '$' && token.type != TokenType::STRING_LITERAL) {
+			explicit_parameter = true;
+		}
+	}
+	if (!open.empty()) {
+		return nullptr;
+	}
+	if (parameter && explicit_parameter) {
+		throw ParserException("Cannot mix anonymous and explicit parameters in Oracle SQL");
+	}
+	auto sql = query.Rewrite(0, parts.size(), 0);
+	if (!query.changed) {
+		return nullptr;
+	}
+	auto stmt = query.ParseNative(sql);
+	const auto &first = tokens.GetToken(start);
+	const auto &last = tokens.GetToken(end - 1);
+	stmt->stmt_location = QueryLocation(first.offset, last.offset + last.length - first.offset);
+	tokens.SetPosition(end);
+	if (tokens.Current() && tokens.Current()->type == TokenType::TERMINATOR) {
+		tokens.Advance();
+	}
+	return stmt;
+}
+
+} // namespace oracle_compat
+} // namespace duckdb

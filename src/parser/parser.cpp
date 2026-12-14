@@ -1,4 +1,7 @@
 #include "duckdb/parser/parser.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "oracle_query.hpp"
+#endif
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/keyword_helper/duckdb_keyword_helper.hpp"
 
@@ -380,6 +383,14 @@ unique_ptr<SQLStatement> Parser::ParseTopLevelStatement(TokenIterator &token_ite
 	if (!failure_index.IsValid()) {
 		return stmt;
 	}
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (!options.match_only) {
+		auto oracle_stmt = oracle_compat::TryParse(token_iterator, options, compiled_grammar);
+		if (oracle_stmt) {
+			return oracle_stmt;
+		}
+	}
+#endif
 	auto ext_stmt = TryParseExtensionStatement(token_iterator, query);
 	if (ext_stmt) {
 		return ext_stmt;

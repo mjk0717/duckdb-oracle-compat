@@ -27,6 +27,11 @@ add_library_unity(
   result_modifier.cpp
   token_iterator.cpp
   tableref.cpp)
+if(DUCKDB_EXTENSION_ORACLE_COMPAT_SHOULD_LINK)
+  target_compile_definitions(duckdb_parser PRIVATE DUCKDB_ORACLE_COMPAT)
+  target_sources(duckdb_parser PRIVATE oracle_query.cpp oracle_join.cpp
+                                       oracle_hierarchy.cpp)
+endif()
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_parser>
     PARENT_SCOPE)

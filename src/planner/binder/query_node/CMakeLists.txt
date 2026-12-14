@@ -12,6 +12,10 @@ add_library_unity(
   plan_select_node.cpp
   plan_setop.cpp
   plan_subquery.cpp)
+if(DUCKDB_EXTENSION_ORACLE_COMPAT_SHOULD_LINK)
+  target_compile_definitions(duckdb_bind_query_node PRIVATE DUCKDB_ORACLE_COMPAT)
+  target_sources(duckdb_bind_query_node PRIVATE oracle_rownum.cpp)
+endif()
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_bind_query_node>
     PARENT_SCOPE)

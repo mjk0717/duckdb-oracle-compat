@@ -598,6 +598,37 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	auto &op = *op_ref;
 	vector<pair<ColumnBinding, idx_t>> join_key_replacements;
 	switch (op.type) {
+#ifdef DUCKDB_ORACLE_COMPAT
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
+		// CONNECT BY LEVEL binds DUAL normally, so a local table or CTE can shadow the view.
+		// Drop its side only after proving it is one unused constant row next to the series.
+		if (analyze || everything_referenced) {
+			break;
+		}
+		for (idx_t side = 0; side < 2; side++) {
+			auto &input = *op.children[side];
+			if (input.type != LogicalOperatorType::LOGICAL_PROJECTION ||
+			    input.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN || input.expressions.size() != 1 ||
+			    input.expressions[0]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+				continue;
+			}
+			auto binding = ColumnBinding(input.Cast<LogicalProjection>().table_index, ProjectionIndex(0));
+			if (column_references.count(binding)) {
+				continue;
+			}
+			auto &other = *op.children[1 - side];
+			auto &scan = other.type == LogicalOperatorType::LOGICAL_PROJECTION ? *other.children[0] : other;
+			if (scan.type == LogicalOperatorType::LOGICAL_GET &&
+			    scan.Cast<LogicalGet>().function.GetName() == "generate_series") {
+				auto series = std::move(op.children[1 - side]);
+				op_ref = std::move(series);
+				VisitOperator(op_ref);
+				return;
+			}
+		}
+		break;
+	}
+#endif
 	case LogicalOperatorType::LOGICAL_WINDOW: {
 		auto &window = op.Cast<LogicalWindow>();
 		// Preserve volatile evaluation within the window expression, even when its output is unused.

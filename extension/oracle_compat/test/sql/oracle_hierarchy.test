@@ -1,0 +1,188 @@
+# name: extension/oracle_compat/test/sql/oracle_hierarchy.test
+# description: Hierarchy traversal, cycle handling and LEVEL sequences
+# group: [oracle_compat]
+
+require oracle_compat
+
+statement ok
+CREATE TABLE org(id INTEGER, mgr INTEGER, nm VARCHAR);
+
+statement ok
+INSERT INTO org VALUES (1,NULL,'A'),(2,1,'D'),(3,1,'B'),(4,2,'F'),(5,2,'E'),(6,3,'C'),(7,NULL,'G');
+
+query ITITTTI
+SELECT e.id, e.nm, LEVEL, PRIOR e.nm AS parent, CONNECT_BY_ROOT e.nm AS root,
+       SYS_CONNECT_BY_PATH(e.nm,'/') AS path, CONNECT_BY_ISLEAF AS leaf
+FROM org e START WITH mgr IS NULL CONNECT BY PRIOR e.id=e.mgr ORDER SIBLINGS BY e.nm;
+----
+1	A	1	NULL	A	/A	0
+3	B	2	A	A	/A/B	0
+6	C	3	B	A	/A/B/C	1
+2	D	2	A	A	/A/D	0
+5	E	3	D	A	/A/D/E	1
+4	F	3	D	A	/A/D/F	1
+7	G	1	NULL	G	/G	1
+
+# Post-traversal filtering must keep descendants of a filtered row.
+query IIIT
+SELECT level, e.* FROM org e WHERE id<>2 START WITH id=1 CONNECT BY PRIOR id=mgr ORDER BY id;
+----
+1	1	NULL	A
+2	3	1	B
+3	4	2	F
+3	5	2	E
+3	6	3	C
+
+query IIT
+SELECT level, id, lpad(nm, level, '-') FROM org CONNECT BY id=PRIOR mgr START WITH id=5;
+----
+1	5	E
+2	2	-D
+3	1	--A
+
+query III
+WITH x AS (SELECT * FROM org)
+SELECT level,id,connect_by_isleaf FROM x WHERE level>1 START WITH mgr IS NULL
+CONNECT BY PRIOR id=mgr AND level<=2 ORDER BY id;
+----
+2	2	1
+2	3	1
+
+query I
+SELECT count(*) FROM org CONNECT BY PRIOR id=mgr;
+----
+15
+
+query III
+SELECT count(*),sum(level),max(level) AS depth FROM org START WITH mgr IS NULL CONNECT BY PRIOR id=mgr;
+----
+7	15	3
+
+query II
+SELECT id,rownum rn FROM org START WITH id=1 CONNECT BY PRIOR id=mgr ORDER BY id;
+----
+1	1
+2	2
+3	5
+4	3
+5	4
+6	6
+
+query IT
+SELECT id, SYS_CONNECT_BY_PATH(id, ':') FROM (SELECT * FROM org) o
+START WITH id=3 CONNECT BY PRIOR (id+0)=mgr ORDER BY id;
+----
+3	:3
+6	:3:6
+
+# Join first, walk second, apply the residual WHERE last.
+query ITIT
+SELECT e.id,b.nm,level,sys_connect_by_path(e.nm,'/') AS path
+FROM org e, org b WHERE e.mgr=b.id(+) AND e.id<>2
+START WITH e.id=1 CONNECT BY PRIOR e.id=e.mgr ORDER SIBLINGS BY e.nm;
+----
+1	NULL	1	/A
+3	A	2	/A/B
+6	B	3	/A/B/C
+5	D	3	/A/D/E
+4	D	3	/A/D/F
+
+query TIT
+SELECT e.nm,level,b.nm FROM org e LEFT JOIN org b ON e.mgr=b.id
+WHERE connect_by_isleaf=1 START WITH e.id=1 CONNECT BY PRIOR e.id=e.mgr ORDER SIBLINGS BY e.nm;
+----
+C	3	B
+E	3	D
+F	3	D
+
+statement ok
+UPDATE org SET mgr=4 WHERE id=1;
+
+statement error
+SELECT id FROM org START WITH id=1 CONNECT BY PRIOR id=mgr;
+----
+CONNECT BY loop in user data
+
+statement error
+SELECT count(*) FROM org START WITH id=1 CONNECT BY PRIOR id=mgr;
+----
+CONNECT BY loop in user data
+
+query III
+SELECT id,CONNECT_BY_ISCYCLE,CONNECT_BY_ISLEAF FROM org START WITH id=1
+CONNECT BY NOCYCLE PRIOR id=mgr ORDER BY id;
+----
+1	0	0
+2	0	0
+3	0	0
+4	1	1
+5	0	1
+6	0	1
+
+statement error
+SELECT CONNECT_BY_ISCYCLE FROM org CONNECT BY PRIOR id=mgr;
+----
+CONNECT_BY_ISCYCLE requires NOCYCLE
+
+statement error
+SELECT level FROM org CONNECT BY id=mgr;
+----
+CONNECT BY requires PRIOR
+
+statement ok
+PREPARE levels AS SELECT ? AS slot, dummy, level FROM dual CONNECT BY level<=? ORDER BY level;
+
+query ITI
+EXECUTE levels(45,3);
+----
+45	X	1
+45	X	2
+45	X	3
+
+query III
+SELECT (SELECT max(level) FROM dual CONNECT BY level<=0),
+       (SELECT sum(level) FROM dual CONNECT BY level<3.5),
+       (SELECT count(*) FROM dual CONNECT BY level<=NULL);
+----
+1	6	1
+
+query I
+SELECT sum(level) FROM dual START WITH 1=0 CONNECT BY level<=5;
+----
+NULL
+
+query I
+SELECT level FROM dual CONNECT BY level<=3 MINUS SELECT 2 ORDER BY 1;
+----
+1
+3
+
+query III
+SELECT level,connect_by_isleaf,connect_by_iscycle FROM dual CONNECT BY NOCYCLE level<=3 ORDER BY 1;
+----
+1	0	0
+2	0	0
+3	1	0
+
+# Never discard referenced constants or assume a shadowed DUAL is one row.
+query TI
+WITH dual AS (SELECT 'custom' AS dummy)
+SELECT dummy, sum(level) FROM dual CONNECT BY level<=3 GROUP BY dummy;
+----
+custom	6
+
+query II
+WITH dual AS (SELECT * FROM (VALUES ('A'),('B')) d(dummy))
+SELECT count(*),sum(level) FROM dual CONNECT BY level<=3;
+----
+6	12
+
+query I
+SELECT count(*) FROM dual START WITH FALSE CONNECT BY level<=3;
+----
+0
+
+query I
+SELECT sum(level) FROM dual CONNECT BY level<=1000;
+----
+500500

@@ -1,0 +1,77 @@
+# name: extension/oracle_compat/test/sql/oracle_rownum.test
+# description: Oracle row numbering before sorting, input limits and SQL value functions
+# group: [oracle_compat]
+
+require oracle_compat
+
+query II
+SELECT rownum rn, i FROM range(10) t(i) WHERE rownum<=3 AND i>=2 ORDER BY i DESC;
+----
+3	4
+2	3
+1	2
+
+query II
+SELECT rownum, i FROM (SELECT i FROM range(10) t(i) ORDER BY i DESC)
+WHERE 4>rownum ORDER BY rownum;
+----
+1	9
+2	8
+3	7
+
+query IIII
+SELECT (SELECT count(*) FROM range(10) WHERE rownum>1),
+       (SELECT count(*) FROM range(10) WHERE rownum=1),
+       (SELECT count(*) FROM range(10) WHERE rownum<=2 AND rownum<4),
+       (SELECT count(*) FROM range(10) WHERE rownum<=NULL);
+----
+0	1	2	0
+
+statement ok
+PREPARE top_rows AS SELECT count(*) FROM range(10) WHERE rownum<=?;
+
+query I
+EXECUTE top_rows(4);
+----
+4
+
+query I
+EXECUTE top_rows(0);
+----
+0
+
+query I
+SELECT rownum FROM (VALUES (25),(2),(1)) a(rownum) WHERE rownum<=3 ORDER BY 1;
+----
+1
+2
+
+query I
+SELECT i AS rownum FROM range(4) t(i) WHERE rownum>1 ORDER BY 1;
+----
+2
+3
+
+query I
+SELECT level FROM dual WHERE rownum<3 CONNECT BY level<=5;
+----
+1
+2
+
+query IT
+SELECT sysdate, systimestamp FROM (SELECT 123 sysdate, 'ok' systimestamp);
+----
+123	ok
+
+# A filter-only ROWNUM uses a streaming limit. It must not add a window.
+query TT
+EXPLAIN (FORMAT JSON) SELECT * FROM range(100) WHERE rownum<=3;
+----
+physical_plan	<REGEX>:.*STREAMING_LIMIT.*"RANGE".*"Limit": "3".*
+
+require icu
+
+query TTT
+SELECT typeof(sysdate), typeof(systimestamp), sysdate=date_trunc('second',localtimestamp) FROM dual;
+----
+TIMESTAMP	TIMESTAMP WITH TIME ZONE	true

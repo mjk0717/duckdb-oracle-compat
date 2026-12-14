@@ -6,7 +6,6 @@ import statistics
 import subprocess
 from pathlib import Path
 
-
 SETUP = """
 SET threads = 1;
 SET enable_progress_bar = false;
@@ -32,6 +31,55 @@ AGGREGATE = (
     "2M rows",
     "SELECT sum(coalesce(amount, 0)), sum(CASE WHEN key_id IS NOT NULL THEN 1 ELSE 0 END) FROM sample",
     "SELECT sum(nvl(amount, 0)), sum(nvl2(key_id, 1, 0)) FROM sample",
+)
+
+JOIN_TABLES = """
+CREATE TABLE a AS SELECT i AS id FROM range(1000000) t(i);
+CREATE TABLE b AS SELECT i AS id, i % 3 AS flag FROM range(500000) t(i);
+"""
+
+JOIN = (
+    "(+) 1M/500K",
+    "SELECT count(*),sum(b.id) FROM a LEFT JOIN b ON a.id=b.id AND b.flag=1",
+    "SELECT count(*),sum(b.id) FROM a,b WHERE a.id=b.id(+) AND b.flag(+)=1",
+)
+
+SEQUENCE = (
+    "LEVEL 1M",
+    "SELECT sum(i::INTEGER) FROM generate_series(1,1000000) t(i)",
+    "SELECT sum(level) FROM dual CONNECT BY level<=1000000",
+)
+
+TOP_N = (
+    "ROWNUM 500K",
+    "SELECT sum(i) FROM (SELECT i FROM range(2000000) t(i) LIMIT 500000)",
+    "SELECT sum(i) FROM range(2000000) t(i) WHERE rownum<=500000",
+)
+
+DECODE = (
+    "DECODE 2M",
+    "SELECT sum(CASE WHEN key_id IS NULL THEN 1 WHEN key_id IS NOT DISTINCT FROM 2 THEN 2 ELSE 0 END) FROM sample",
+    "SELECT sum(decode(key_id,NULL,1,2,2,0)) FROM sample",
+)
+
+TREE_TABLE = "CREATE TABLE org AS SELECT i AS id, i // 4 AS mgr FROM range(1,65536) t(i);"
+TREE_QUERY = "SELECT count(*),sum(level) FROM org START WITH mgr=0 CONNECT BY PRIOR id=mgr"
+TREE = (
+    "Tree 65K",
+    "WITH RECURSIVE src AS MATERIALIZED (SELECT *, row_number() OVER () AS rid FROM org), "
+    "walk(id,lvl,trail) AS (SELECT id,1,[rid] FROM src WHERE mgr=0 UNION ALL "
+    "SELECT o.id, w.lvl+1, CASE WHEN list_contains(w.trail,o.rid) THEN error('cycle') "
+    "ELSE list_append(w.trail,o.rid) END FROM walk w JOIN src o ON w.id=o.mgr) "
+    "SELECT count(*),sum(lvl) FROM walk",
+    TREE_QUERY,
+)
+
+# Quantify the cost of cycle protection separately from the translation itself.
+ACYCLIC_TREE = (
+    "No check 65K",
+    "WITH RECURSIVE walk(id,lvl) AS (SELECT id,1 FROM org WHERE mgr=0 UNION ALL "
+    "SELECT o.id,w.lvl+1 FROM walk w JOIN org o ON w.id=o.mgr) SELECT count(*),sum(lvl) FROM walk",
+    TREE_QUERY,
 )
 
 
@@ -81,3 +129,8 @@ if __name__ == "__main__":
         compare(cli, *case)
         compare(cli, *case, prepared=True)
     compare(cli, *AGGREGATE, rounds=30, setup=TABLE)
+    compare(cli, *DECODE, rounds=15, setup=TABLE)
+    for case, setup in [(JOIN, JOIN_TABLES), (SEQUENCE, ""), (TOP_N, ""), (TREE, TREE_TABLE)]:
+        for prepared in (False, True):
+            compare(cli, *case, prepared=prepared, rounds=10, setup=setup)
+    compare(cli, *ACYCLIC_TREE, rounds=10, setup=TREE_TABLE)
