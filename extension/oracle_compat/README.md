@@ -223,6 +223,8 @@ See the [DuckDB CSV reader options](https://duckdb.org/docs/data/csv/overview) a
 
 ## Verify
 
+The [30-million-row comparison in Korean](benchmark/BENCHMARK_30M.ko.md) covers the baseline and compatibility shells, including the complete [SQL pairs and timings](benchmark/scale30m.csv). See [scale30m.py](benchmark/scale30m.py) for data generation and replication.
+
 Run from the repository root after building the compatibility shell.
 
 ```sh
