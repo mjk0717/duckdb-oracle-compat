@@ -232,6 +232,102 @@ static void TranslateIntervals(Query &query) {
 	}
 }
 
+// Only entered on a grammar miss. Rewrite innermost calls first and preserve parameter slots.
+static void TranslateConversions(Query &query) {
+	auto &parts = query.parts;
+	for (idx_t i = parts.size(); i-- > 0;) {
+		if (query.Is(i, "unique") && i && query.Is(i - 1, "select")) {
+			parts[i].text = "DISTINCT";
+			query.changed = true;
+			continue;
+		}
+		if (!query.Is(i + 1, "(") || (i && query.Is(i - 1, "."))) {
+			continue;
+		}
+		const auto close = parts[i + 1].close;
+		auto begin = i + 2;
+		if (query.Is(i, "json_object")) {
+			// VALUE separates a key and its expression. Leave nested calls and columns named value intact.
+			bool key = true;
+			for (auto j = begin; j < close; j = query.Next(j)) {
+				if (query.Is(j, ",")) {
+					key = true;
+				} else if (key && query.Is(j, "key") && (j == begin || query.Is(j - 1, ",")) &&
+				           !query.Is(j + 1, "value")) {
+					parts[j].text.clear();
+				} else if (key && query.Is(j, "value") && j > begin && !query.Is(j - 1, ",") && !query.Is(j - 1, ".")) {
+					parts[j].text = ",";
+					query.changed = true;
+					key = false;
+				}
+			}
+			continue;
+		}
+		const bool validate = query.Is(i, "validate_conversion");
+		const bool json = query.Is(i, "json_value");
+		if (!validate && !json && !query.Is(i, "to_number") && !query.Is(i, "to_date") &&
+		    !query.Is(i, "to_timestamp") && !query.Is(i, "to_timestamp_tz") && !query.Is(i, "to_binary_double") &&
+		    !query.Is(i, "to_binary_float")) {
+			continue;
+		}
+		auto split = begin;
+		while (split < close && !query.Is(split, validate ? "as" : json ? "returning" : "default")) {
+			split = query.Next(split);
+		}
+		if (split <= begin || split + 1 >= close) {
+			continue;
+		}
+		auto value = query.Text(begin, split);
+		string replacement;
+		if (json) {
+			replacement = "try_cast(json_value(" + value + ") AS " + query.Text(split + 1, close) + ")";
+		} else {
+			string type;
+			idx_t tail;
+			if (validate) {
+				// A simple reference is safe to test for NULL without evaluating a function twice.
+				if (split != begin + 1 && !(split == begin + 3 && query.Is(begin + 1, "."))) {
+					throw ParserException("VALIDATE_CONVERSION requires a column, literal or parameter");
+				}
+				type = parts[split + 1].key;
+				tail = split + 2;
+			} else {
+				if (!query.Is(split + 1, "null") || !query.Is(split + 2, "on") || !query.Is(split + 3, "conversion") ||
+				    !query.Is(split + 4, "error") || split + 5 > close) {
+					throw ParserException("Only DEFAULT NULL ON CONVERSION ERROR is supported");
+				}
+				type = parts[i].key.substr(3);
+				tail = split + 5;
+			}
+			if (tail != close && !query.Is(tail, ",")) {
+				throw ParserException("Expected a conversion format after the type");
+			}
+			if (type == "binary_double" || type == "binary_float") {
+				if (tail != close) {
+					throw ParserException("Binary float conversion does not support format models");
+				}
+				replacement = "try_cast(" + value + " AS " + type + ")";
+			} else if (type == "date" || type == "number" || type == "timestamp" || type == "timestamp_tz") {
+				replacement = "__ora_nullable_" + type + "(" + value + query.Text(tail, close) + ")";
+			} else {
+				throw ParserException("Unsupported VALIDATE_CONVERSION target");
+			}
+			if (validate) {
+				replacement =
+				    "(CASE WHEN (" + value + ") IS NULL OR " + replacement + " IS NOT NULL THEN 1 ELSE 0 END)";
+			}
+		}
+		parts[i].text = std::move(replacement);
+		parts[i].key = "conversion";
+		parts[i].close = close;
+		for (idx_t j = i + 1; j <= close; j++) {
+			parts[j].text.clear();
+			parts[j].key.clear();
+		}
+		query.changed = true;
+	}
+}
+
 // Preserve the original argument and order expressions. The PEG transformer handles them
 // as ordinary AST children, including parameter positions and quoted identifiers.
 static void TranslateAnalytics(Query &query) {
@@ -297,18 +393,22 @@ unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options,
 		if (token.type == TokenType::TERMINATOR || token.type == TokenType::END_OF_INPUT) {
 			break;
 		}
-		if (end > start && ((StringUtil::CIEquals(token.text, "by") &&
-		                     StringUtil::CIEquals(tokens.GetToken(end - 1).text, "connect")) ||
-		                    StringUtil::CIEquals(token.text, "minus") || StringUtil::CIEquals(token.text, "interval") ||
-		                    (tokens.GetToken(end - 1).text == ")" &&
-		                     (StringUtil::CIEquals(token.text, "day") || StringUtil::CIEquals(token.text, "year") ||
-		                      StringUtil::CIEquals(token.text, "keep") || StringUtil::CIEquals(token.text, "ignore") ||
-		                      StringUtil::CIEquals(token.text, "respect") ||
-		                      (StringUtil::CIEquals(token.text, "from") && end + 1 < tokens.Size() &&
-		                       (StringUtil::CIEquals(tokens.GetToken(end + 1).text, "first") ||
-		                        StringUtil::CIEquals(tokens.GetToken(end + 1).text, "last"))))) ||
-		                    (end >= start + 2 && token.text == ")" && tokens.GetToken(end - 1).text == "+" &&
-		                     tokens.GetToken(end - 2).text == "("))) {
+		if (end > start &&
+		    ((StringUtil::CIEquals(token.text, "by") &&
+		      StringUtil::CIEquals(tokens.GetToken(end - 1).text, "connect")) ||
+		     StringUtil::CIEquals(token.text, "unique") || StringUtil::CIEquals(token.text, "validate_conversion") ||
+		     StringUtil::CIEquals(token.text, "json_object") || StringUtil::CIEquals(token.text, "returning") ||
+		     StringUtil::CIEquals(token.text, "conversion") || StringUtil::CIEquals(token.text, "minus") ||
+		     StringUtil::CIEquals(token.text, "interval") ||
+		     (tokens.GetToken(end - 1).text == ")" &&
+		      (StringUtil::CIEquals(token.text, "day") || StringUtil::CIEquals(token.text, "year") ||
+		       StringUtil::CIEquals(token.text, "keep") || StringUtil::CIEquals(token.text, "ignore") ||
+		       StringUtil::CIEquals(token.text, "respect") ||
+		       (StringUtil::CIEquals(token.text, "from") && end + 1 < tokens.Size() &&
+		        (StringUtil::CIEquals(tokens.GetToken(end + 1).text, "first") ||
+		         StringUtil::CIEquals(tokens.GetToken(end + 1).text, "last"))))) ||
+		     (end >= start + 2 && token.text == ")" && tokens.GetToken(end - 1).text == "+" &&
+		      tokens.GetToken(end - 2).text == "("))) {
 			candidate = true;
 		}
 	}
@@ -350,6 +450,7 @@ unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options,
 	}
 	TranslateIntervals(query);
 	TranslateAnalytics(query);
+	TranslateConversions(query);
 	auto sql = query.Rewrite(0, parts.size(), 0);
 	if (!query.changed) {
 		return nullptr;

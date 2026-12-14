@@ -102,7 +102,25 @@ BindResult ExpressionBinder::BindExpression(ColumnRefExpression &col_ref_p, idx_
 				return BindExpression(value_function, depth);
 			}
 		}
-		// the name does not resolve in this scope: look for it in the enclosing ones
+// the name does not resolve in this scope: look for it in the enclosing ones
+#ifdef DUCKDB_ORACLE_COMPAT
+		const auto &names = col_ref_p.ColumnNames();
+		if ((names.size() == 2 || names.size() == 3) && (names.back() == "nextval" || names.back() == "currval")) {
+			// Real columns, including correlated references, take precedence over pseudocolumns.
+			auto resolved = BindInEnclosingScope(col_ref_p, depth, expr_ptr, std::move(error));
+			if (!resolved.HasError()) {
+				return resolved;
+			}
+			vector<unique_ptr<ParsedExpression>> args;
+			string sequence = names[0].GetIdentifierName();
+			if (names.size() == 3) {
+				sequence += "." + names[1].GetIdentifierName();
+			}
+			args.push_back(ConstantExpression::String(sequence));
+			unique_ptr<ParsedExpression> call = make_uniq<FunctionExpression>(names.back(), std::move(args));
+			return BindExpression(call, depth);
+		}
+#endif
 		return BindInEnclosingScope(col_ref_p, depth, expr_ptr, std::move(error));
 	}
 

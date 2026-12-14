@@ -289,7 +289,7 @@ string SeriesEnd(const Query &q, idx_t begin, idx_t end) {
 	// The root is emitted even when the bound is NULL or less than one.
 	const auto value = q.Text(begin + 2, end);
 	const auto last = q.Is(begin + 1, "<=") ? "floor(" + value + ")" : "ceil(" + value + ") - 1";
-	return "greatest(1::BIGINT, CAST((" + last + ") AS BIGINT))";
+	return "greatest(1::BIGINT, coalesce(CAST((" + last + ") AS BIGINT), 1::BIGINT))";
 }
 
 } // namespace

@@ -3,6 +3,7 @@
 #include "duckdb/parser/oracle_interval.hpp"
 #include "oracle_analytics.hpp"
 #include "oracle_date_format.hpp"
+#include "oracle_scalars.hpp"
 #endif
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -332,6 +333,34 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 	auto lowercase_name = StringUtil::Lower(qualified_function.Name().GetIdentifierName());
 #ifdef DUCKDB_ORACLE_COMPAT
 	if (qualified_function.Path().size() == 1) {
+		if (!distinct && !filter_expr && !over_clause && !export_clause && !within_group_clause &&
+		    order_modifier->orders.empty() && !function_expression_arguments.has_ignore_nulls &&
+		    std::none_of(function_children.begin(), function_children.end(),
+		                 [](const FunctionArgument &arg) { return arg.HasName(); })) {
+			if (auto rewritten = oracle_compat::OracleScalar(lowercase_name, function_children)) {
+				return rewritten;
+			}
+		}
+		if (lowercase_name == "stats_mode") {
+			lowercase_name = "mode";
+		} else if (lowercase_name == "approx_median" && function_children.size() == 1) {
+			lowercase_name = "approx_quantile";
+			function_children.emplace_back(ConstantExpression::Number("0.5"));
+		} else if (lowercase_name == "approx_percentile" && within_group_clause) {
+			if (function_children.size() != 1 || within_group_clause->size() != 1 || distinct ||
+			    !order_modifier->orders.empty()) {
+				throw ParserException("Expected one percentile and one ordering key for APPROX_PERCENTILE");
+			}
+			auto &key = within_group_clause->front();
+			auto &fraction = function_children[0].GetExpressionMutable();
+			if (key.type == OrderType::DESCENDING) {
+				fraction = oracle_compat::NativeCall("-", ConstantExpression::Integer(1), std::move(fraction));
+			}
+			function_children.emplace_back(std::move(key.expression));
+			std::swap(function_children[0], function_children[1]);
+			lowercase_name = "approx_quantile";
+			within_group_clause = nullopt;
+		}
 		if (within_group_clause && (lowercase_name == "rank" || lowercase_name == "dense_rank" ||
 		                            lowercase_name == "percent_rank" || lowercase_name == "cume_dist")) {
 			if (distinct || !order_modifier->orders.empty() || over_clause || filter_expr || export_clause ||
@@ -388,8 +417,9 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 #ifdef DUCKDB_ORACLE_COMPAT
 	// Leave schema-qualified names to normal function lookup.
 	if (qualified_function.Path().size() == 1 &&
-	    (lowercase_name == "to_date" || lowercase_name == "to_char" ||
-	     (lowercase_name == "to_timestamp" && function_children.size() == 2))) {
+	    (StringUtil::StartsWith(lowercase_name, "__ora_nullable_") || lowercase_name == "to_date" ||
+	     lowercase_name == "to_char" || lowercase_name == "to_timestamp_tz" || lowercase_name == "to_number" ||
+	     (lowercase_name == "to_timestamp" && function_children.size() >= 2))) {
 		if (distinct || !order_modifier->orders.empty() || filter_expr || over_clause || export_clause ||
 		    function_expression_arguments.has_ignore_nulls) {
 			throw ParserException("Aggregate and window modifiers are not supported in %s", lowercase_name);

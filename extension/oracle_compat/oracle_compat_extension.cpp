@@ -4,6 +4,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/function/type_constructor.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
@@ -13,6 +14,7 @@
 
 namespace duckdb {
 void RegisterOracleAnalytics(ExtensionLoader &loader);
+void RegisterOracleScalars(ExtensionLoader &loader);
 void RegisterOracleRegexp(ExtensionLoader &loader);
 namespace {
 
@@ -83,6 +85,11 @@ GetSQLValueFunctionReturnType OracleValueFunction(PlannerExtensionInput &, const
 		window->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
 		window->WindowEndMutable() = WindowBoundary::CURRENT_ROW_RANGE;
 		result = std::move(window);
+	} else if (StringUtil::CIEquals(name, "sessiontimezone")) {
+		args.push_back(ConstantExpression::String("TimeZone"));
+		result = make_uniq<FunctionExpression>(Identifier("current_setting"), std::move(args));
+	} else if (StringUtil::CIEquals(name, "dbtimezone")) {
+		result = ConstantExpression::String("+00:00");
 	} else if (StringUtil::CIEquals(name, "systimestamp")) {
 		result = make_uniq<FunctionExpression>(Identifier("get_current_timestamp"), std::move(args));
 	} else if (StringUtil::CIEquals(name, "sysdate") || StringUtil::CIEquals(name, "current_date")) {
@@ -107,9 +114,15 @@ void LoadOracleCompat(ExtensionLoader &loader) {
 	RegisterDual(loader);
 	RegisterOracleAnalytics(loader);
 	RegisterOracleRegexp(loader);
+	RegisterOracleScalars(loader);
 	PlannerExtension planner;
 	planner.get_sql_value_function = OracleValueFunction;
-	PlannerExtension::Register(DBConfig::GetConfig(loader.GetDatabaseInstance()), std::move(planner));
+	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	Value current;
+	if (!config.TryGetCurrentUserSetting(DefaultNullOrderSetting::SettingIndex, current)) {
+		config.SetOptionByName(Identifier(DefaultNullOrderSetting::Name), Value("NULLS_LAST_ON_ASC_FIRST_ON_DESC"));
+	}
+	PlannerExtension::Register(config, std::move(planner));
 }
 
 } // namespace

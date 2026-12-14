@@ -97,6 +97,11 @@ bool Tokenizer::CharacterIsInitialNumber(char c) {
 }
 
 bool Tokenizer::CharacterIsSpecialStringCharacter(char c) {
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (c == 'Q' || c == 'q') {
+		return true;
+	}
+#endif
 	if (c == 'N' || c == 'n') {
 		return true;
 	}
@@ -578,6 +583,38 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 				last_pos = i;
 				break;
 			case StandardByteClass::SPECIAL_STRING_PREFIX:
+#ifdef DUCKDB_ORACLE_COMPAT
+				if ((c == 'Q' || c == 'q') && i + 2 < sql.size() && sql[i + 1] == '\'') {
+					const char open = sql[i + 2];
+					if (StringUtil::CharacterIsSpace(open) || static_cast<unsigned char>(open) >= 128) {
+						throw ParserException("Expected an ASCII delimiter in Oracle Q literal");
+					}
+					const char close = open == '['   ? ']'
+					                   : open == '{' ? '}'
+					                   : open == '(' ? ')'
+					                   : open == '<' ? '>'
+					                                 : open;
+					auto end = sql.find(string(1, close) + "'", i + 3);
+					if (end == string::npos) {
+						throw ParserException("Unterminated Oracle Q literal");
+					}
+					auto count = tokens.size();
+					behavior.PushToken(i, end + 2, TokenType::STRING_LITERAL);
+					if (tokens.size() > count && tokens.back().type == TokenType::STRING_LITERAL) {
+						// Normalize only this token. Source offsets and trivia still refer to the original query.
+						auto &token = tokens.back();
+						MatcherToken literal("'" + StringUtil::Replace(sql.substr(i + 3, end - i - 3), "'", "''") + "'",
+						                     i, TokenType::STRING_LITERAL);
+						literal.length = token.length;
+						literal.preceded_by_block_comment = token.preceded_by_block_comment;
+						literal.preceded_by_newline = token.preceded_by_newline;
+						token = std::move(literal);
+					}
+					i = end + 1;
+					last_pos = i + 1;
+					break;
+				}
+#endif
 				// Look ahead to see if a quote follows
 				if (i + 1 < sql.size() && sql[i + 1] == '\'') {
 					state = TokenizeState::STRING_LITERAL;

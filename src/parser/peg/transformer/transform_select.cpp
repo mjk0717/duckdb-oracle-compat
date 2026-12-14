@@ -1599,6 +1599,11 @@ TableAlias PEGTransformerFactory::TransformTableAliasWithoutAs(PEGTransformer &t
                                                                const Identifier &identifier,
                                                                const optional<vector<string>> &column_aliases) {
 	VerifyNonEmptyName(identifier, "table alias");
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (column_aliases && (identifier == "partition" || identifier == "subpartition")) {
+		throw ParserException("Oracle partition selection is unsupported. Use AS for a table alias with column names");
+	}
+#endif
 	TableAlias result;
 	result.name = identifier;
 	if (column_aliases) {

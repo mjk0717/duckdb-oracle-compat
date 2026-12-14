@@ -1,0 +1,246 @@
+# name: extension/oracle_compat/test/sql/oracle_v102.test
+# description: Oracle scalar, conversion, analytical and query compatibility
+# group: [oracle_compat]
+
+require oracle_compat
+
+query TTTTT
+SELECT SUBSTR('abc',0,2), SUBSTR('abc',2,-1), SUBSTR('abc',1,0), SUBSTR('가나',-3), SUBSTR(20261201,1,6);
+----
+ab	NULL	NULL	NULL	202612
+
+query IIIII
+SELECT INSTR('ababa','aba',1,2), INSTR('ababa','aba',-1,2), INSTR('가a가a','a',3),
+       INSTR('가a가a','a',-2), INSTR('가a가a','a',-6);
+----
+3	1	4	2	0
+
+query IIIII
+SELECT INSTRB('가나다','나'), INSTRB('éé','é',-1,2), LENGTHB('가😀'), LENGTH4('가😀'), INSTR('a','a',NULL);
+----
+4	1	7	2	NULL
+
+query TTTT
+SELECT SUBSTRB('가나다',4,3), '[' || SUBSTRB('가나다',3,5) || ']', SUBSTRB('가나다',-3), SUBSTRB('abc',4);
+----
+나	[ 나 ]	다	NULL
+
+statement error
+SELECT INSTR('abc','a',1,0);
+----
+occurrence must be positive
+
+query TTTT
+SELECT INITCAP('aBc_가dEf-42foo'), NLS_UPPER('a'), NLS_LOWER('T'), COMPOSE('abc');
+----
+Abc_가def-42foo	A	t	abc
+
+query TT
+SELECT ASCIISTR('A한😀'), UNISTR('A\D55C\D83D\DE00');
+----
+A\D55C\D83D\DE00	A한😀
+
+statement error
+SELECT UNISTR('\DE00');
+----
+Unpaired UNISTR
+
+query TTTT
+SELECT '[' || LPAD('a',3) || ']', '[' || RPAD('b',3) || ']', REPLACE('A-B-C','-'), REPLACE('xx','x');
+----
+[  a]	[b  ]	ABC	NULL
+
+query TII
+SELECT RAWTOHEX(HEXTORAW('0aFF')), LENGTH(RAWTOHEX(SYS_GUID())), COUNT(DISTINCT SYS_GUID()) FROM range(8);
+----
+0AFF	32	8
+
+query IIII
+SELECT LNNVL(NULL)::INTEGER, LNNVL(1=2)::INTEGER, LNNVL(1=1)::INTEGER, BITAND(-7.9,3);
+----
+1	1	0	1
+
+query III
+SELECT NANVL(TO_BINARY_DOUBLE('NaN'),42)::INTEGER, NANVL(2::BINARY_FLOAT,NULL)::INTEGER, NANVL(NULL::DOUBLE,4)::INTEGER;
+----
+42	2	NULL
+
+query TTT
+SELECT TYPEOF(1::NUMBER), TYPEOF(TO_NUMBER(1.25)), TO_NUMBER('123.45678')::VARCHAR;
+----
+DECIMAL(18,3)	DECIMAL(3,2)	123.45678
+
+query III
+SELECT (TO_NUMBER('1e-6') = 0.000001)::INTEGER,
+       (TO_NUMBER('1.23456' DEFAULT NULL ON CONVERSION ERROR) = 1.23456)::INTEGER,
+       (TO_NUMBER('100' DEFAULT NULL ON CONVERSION ERROR) = 100)::INTEGER;
+----
+1	1	1
+
+query TTTT
+SELECT TO_NUMBER('1,234.50','9G999D99')::VARCHAR, TO_NUMBER('12,34-','99D99MI','NLS_NUMERIC_CHARACTERS='',.''')::VARCHAR,
+       TO_NUMBER('FF','XX')::VARCHAR, TO_NUMBER(NULL,'999')::VARCHAR;
+----
+1234.50	-12.34	255	NULL
+
+query TT
+SELECT TO_NUMBER(s)::VARCHAR, TO_NUMBER(s,'99D99')::VARCHAR FROM (VALUES ('12.4'),(NULL)) t(s);
+----
+12.400	12.40
+NULL	NULL
+
+statement error
+SELECT TO_NUMBER('1,23','9,999');
+----
+Invalid input for Oracle TO_NUMBER
+
+query TTTT
+SELECT TO_CHAR(255,'FMXXXX'), TO_CHAR(255,'FM0xxx'), TO_CHAR(123400,'FM9.00EEEE'), TO_NCHAR(-12,'FM999');
+----
+FF	00ff	1.23E+05	-12
+
+query III
+SELECT VALIDATE_CONVERSION(x AS NUMBER), VALIDATE_CONVERSION(x AS DATE, 'YYYYMMDD'), VALIDATE_CONVERSION(x AS NUMBER, '99999999')
+FROM (VALUES (NULL),('20240229'),('20230229'),('bad')) t(x);
+----
+1	1	1
+1	1	1
+1	0	1
+0	0	0
+
+query TTTT
+SELECT TO_NUMBER('bad' DEFAULT NULL ON CONVERSION ERROR), TO_DATE('20261301' DEFAULT NULL ON CONVERSION ERROR,'YYYYMMDD'),
+       TO_TIMESTAMP('bad' DEFAULT NULL ON CONVERSION ERROR,'YYYYMMDD'), TO_NUMBER('bad' DEFAULT NULL ON CONVERSION ERROR,'999');
+----
+NULL	NULL	NULL	NULL
+
+query TT
+SELECT TO_DATE('29/02/2024' DEFAULT NULL ON CONVERSION ERROR, 'DD/MM/YYYY')::VARCHAR,
+       TO_NUMBER('123.45' DEFAULT NULL ON CONVERSION ERROR, '999D99')::VARCHAR;
+----
+2024-02-29 00:00:00	123.45
+
+statement error
+SELECT TO_NUMBER(error('source error') DEFAULT NULL ON CONVERSION ERROR);
+----
+source error
+
+query TT
+SELECT TO_TIMESTAMP('2026-01-01 11:20:30')::VARCHAR, SUBSTR(TIMESTAMP '2026-01-01 11:20:30',1,4);
+----
+2026-01-01 11:20:30	2026
+
+query T
+SELECT TO_TIMESTAMP('2026-12-15 12:00:00.1254','YYYY-MM-DD HH24:MI:SS.FF4')::VARCHAR;
+----
+2026-12-15 12:00:00.1254
+
+query II
+SELECT (SYS_CONTEXT('USERENV','CURRENT_SCHEMA') = CURRENT_SCHEMA())::INTEGER,
+       (SYS_CONTEXT('USERENV','SESSION_USER') = CURRENT_USER)::INTEGER FROM dual;
+----
+1	1
+
+query III
+SELECT a, GREATEST(a,b,4), LEAST(42,b,a) FROM (VALUES (1,4),(NULL,2),(3,NULL)) t(a,b);
+----
+1	4	1
+NULL	NULL	NULL
+3	NULL	NULL
+
+query TTI
+SELECT GREATEST('abc',NULL), LEAST(NULL,'a'), MOD(7,0);
+----
+NULL	NULL	7
+
+query IT
+SELECT x, MOD(12.34,x)::VARCHAR FROM (VALUES (0),(2)) t(x);
+----
+0	12.34
+2	0.34
+
+statement error
+SELECT 1/0;
+----
+Division by zero
+
+query II
+SELECT a, ROW_NUMBER() OVER (ORDER BY a DESC) FROM (VALUES (1),(NULL),(2)) t(a) ORDER BY a DESC NULLS LAST;
+----
+2	2
+1	3
+NULL	1
+
+query III
+SELECT STATS_MODE(a), APPROX_MEDIAN(a), APPROX_PERCENTILE(0.5) WITHIN GROUP (ORDER BY a DESC)
+FROM (VALUES (1),(3),(3)) t(a);
+----
+3	3	3
+
+query IT
+SELECT UNIQUE x, q'[it's; (a) nice]' FROM (VALUES (1),(1)) t(x);
+----
+1	it's; (a) nice
+
+query TT
+SELECT q'!a''b!', q'{it's a test}';
+----
+a''b	it's a test
+
+statement ok
+CREATE SEQUENCE seq_oracle START 21;
+
+query I
+SELECT seq_oracle.NEXTVAL FROM dual;
+----
+21
+
+query II
+SELECT seq_oracle.CURRVAL, seq_oracle.nextval FROM (VALUES (7)) seq_oracle(nextval);
+----
+21	7
+
+statement ok
+CREATE TABLE demo_partition AS SELECT 1 AS id;
+
+statement error
+SELECT * FROM demo_partition PARTITION(p);
+----
+Oracle partition selection is unsupported
+
+statement error
+SELECT * FROM demo_partition SUBPARTITION(p);
+----
+Oracle partition selection is unsupported
+
+query I
+SELECT p FROM demo_partition AS partition(p);
+----
+1
+
+require json
+
+query T
+SELECT JSON_OBJECT(KEY 'a' VALUE 42,'text' VALUE 'ok');
+----
+{"a":42,"text":"ok"}
+
+query TTTT
+SELECT JSON_VALUE('{"a":"abc"}','$.a'), JSON_VALUE('{"a":[1]}','$.a'), JSON_QUERY('{"a":[1,2]}','$.a'),
+       JSON_VALUE('{"a":"13.5"}','$.a' RETURNING NUMBER)::VARCHAR;
+----
+abc	NULL	[1,2]	13.500
+
+require icu
+
+query TTT
+SELECT SYS_EXTRACT_UTC(FROM_TZ(TIMESTAMP '2026-12-15 12:00:00','+09:00'))::VARCHAR,
+       SYS_EXTRACT_UTC(TO_TIMESTAMP_TZ('2026-12-15 12:00:00.1234 +09:00','YYYY-MM-DD HH24:MI:SS.FF4 TZH:TZM'))::VARCHAR,
+       SYS_EXTRACT_UTC(FROM_TZ(TIMESTAMP '2026-12-15 12:00:00','Asia/Seoul'))::VARCHAR;
+----
+2026-12-15 03:00:00	2026-12-15 03:00:00.1234	2026-12-15 03:00:00
+
+query IT
+SELECT (SESSIONTIMEZONE = current_setting('TimeZone'))::INTEGER, DBTIMEZONE FROM dual;
+----
+1	+00:00

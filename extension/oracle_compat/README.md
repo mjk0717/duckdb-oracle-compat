@@ -2,13 +2,15 @@
 
 This opt-in build lets the local DuckDB engine execute a subset of Oracle SQL. It requires no Oracle server or client. A normal DuckDB build does not register these names.
 
+See the [v1.0.2 compatibility review](COMPATIBILITY-v1.0.2.md) for changes to NULL ordering, substring boundaries, numeric conversions, JSON, sequences and partition guards. The review lists deferred work and the expected execution costs.
+
 ## Windows x64 JDBC driver
 
-Download [the v1.0.1 JAR](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.1/duckdb-oracle-compat-jdbc-v1.0.1-windows-x64.jar) and its [SHA-256 checksum](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.1/duckdb-oracle-compat-jdbc-v1.0.1-windows-x64.jar.sha256). The JAR includes the native Windows x64 engine.
+Download [the v1.0.2 JAR](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.2/duckdb-oracle-compat-jdbc-v1.0.2-windows-x64.jar) and its [SHA-256 checksum](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.2/duckdb-oracle-compat-jdbc-v1.0.2-windows-x64.jar.sha256). The JAR includes the native Windows x64 engine.
 
 In DBeaver, create a separate driver with this JAR as its only library. Set the driver class to `org.duckdb.DuckDBDriver`. Use `jdbc:duckdb:` for an in-memory database or `jdbc:duckdb:D:/data/example.duckdb` for a file. When upgrading, replace the previous JAR and restart DBeaver to reload the native library.
 
-The following query returns `a`, `123.457` and `a#b#` in v1.0.1.
+The following query returns `a`, `123.457` and `a#b#` in v1.0.2.
 
 ```sql
 SELECT 'a'::VARCHAR2, '123.4567'::NUMBER, REGEXP_REPLACE('a1b2', '[0-9]', '#') FROM dual;
@@ -171,7 +173,7 @@ FROM sales;
 | [WIDTH_BUCKET](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/WIDTH_BUCKET.html) | Equal-width bins for numbers and datetimes. The first endpoint is inclusive and the second exclusive. Underflow is 0 and overflow is n+1. Supply a constant positive bucket count up to 2147483647. Extreme decimal differences or products exceeding signed 128-bit range can raise overflow. |
 | [STDDEV](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/STDDEV.html), [VARIANCE](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/VARIANCE.html) | Both return 0 for one non-NULL observation and NULL for none. STDDEV_SAMP and VAR_SAMP retain their native semantics. |
 
-Use `OVER ()` or `OVER (PARTITION BY ...)` for reporting ratios, KEEP, ordered LISTAGG and analytic percentiles. In KEEP and WITHIN GROUP, NULLs sort last for ascending keys and first for descending keys by default. Existing DuckDB window ordering settings still apply to regular OVER clauses. Specify NULLS FIRST or NULLS LAST explicitly where it matters.
+Use `OVER ()` or `OVER (PARTITION BY ...)` for reporting ratios, KEEP, ordered LISTAGG and analytic percentiles. In KEEP and WITHIN GROUP, NULLs sort last for ascending keys and first for descending keys by default. In v1.0.2 the same defaults apply to regular windows and ORDER BY unless overridden. Specify NULLS FIRST or NULLS LAST explicitly where it matters.
 
 For ordinary window aggregates, `ROWS` counts physical rows and `RANGE` uses the sort key's value. With an offset, `RANGE` requires one sort key. Use an interval for timestamp keys, for example `SUM(amount) OVER (PARTITION BY store_id ORDER BY sold_on RANGE BETWEEN INTERVAL '7' DAY PRECEDING AND CURRENT ROW)`. Both frame types support `UNBOUNDED PRECEDING` as a start and `UNBOUNDED FOLLOWING` as an end.
 
@@ -219,10 +221,10 @@ SELECT TRUNC(TO_DATE('2021-01-01', 'FXYYYY-MM-DD'), 'IW'), TRUNC('-123.45', 1);
 * Calendar models include `YYYY`, `YYY`, `YY`, `Y`, `RRRR`, `RR`, `MM`, `MON`, `MONTH`, `RM`, `DD`, `DDD`, `D`, `DY`, `DAY`, `J`, `HH24`, `HH12`, `HH`, `MI`, `SS`, `SSSSS`, `AM` and `PM`. Use `NLS_DATE_LANGUAGE` for American English (default), English or Korean. Sunday is day 1. The Julian day conversion uses DuckDB's proleptic Gregorian calendar.
 * For input, `YY` uses the current century. `RR` and two-digit `RRRR` use Oracle's half-century rule. The default year and month come from the transaction's local timestamp, which requires ICU. The default day is 1. The default time is midnight. `FX` requires exact punctuation, whitespace and numeric widths. `FXFM` permits omitted leading zeros. Without `FX`, common separators can vary, punctuation can be omitted between full-width numbers, and trailing time fields can be omitted. Invalid calendar dates raise an error.
 * Output also supports `Q`, `W`, `WW`, `IW`, `IYYY`, `IYY`, `IY`, `I`, `CC`, `SCC`, ordinal `TH` and fractional seconds `FF1` through `FF9`. `FF` defaults to six digits. Precision beyond the stored digits produces zeros. `FM` toggles padding. Use a timestamp to retain subsecond data.
-* Fixed-point number models support `9`, `0`, `.`, `,`, `D`, `G`, `$`, `L` (default dollar), `B`, `S`, `MI`, `PR` and leading `FM`. The default decimal and group characters are `.,`. One `NLS_NUMERIC_CHARACTERS` assignment can override them for `D` and `G`. The formatter rounds at the displayed scale and fills overflow with `#`. Fixed-width decimals up to 38 digits keep their exact digits.
+* Fixed-point number models support `9`, `0`, `.`, `,`, `D`, `G`, `$`, `L` (default dollar), `B`, `S`, `MI`, `PR` and leading `FM`. The default decimal and group characters are `.,`. One `NLS_NUMERIC_CHARACTERS` assignment can override them for `D` and `G`. TO_CHAR also accepts basic hexadecimal and scientific output models. The formatter rounds at the displayed scale and fills overflow with `#`. Fixed-width decimals up to 38 digits keep their exact digits.
 * Calendar `TRUNC` takes one unit. Valid groups are `CC/SCC`, `SYYYY/YYYY/YEAR/SYEAR/YYY/YY/Y`, `IYYY/IYY/IY/I`, `Q`, `MONTH/MON/MM/RM`, `WW`, `IW`, `W`, `DDD/DD/J`, `DAY/DY/D`, `HH/HH12/HH24` and `MI`. An ISO text literal with an alphabetic unit selects calendar truncation. A numeric literal, including numeric text, uses numeric truncation.
 
-This is a subset of Oracle's [format models](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Format-Models.html) and [calendar truncation rules](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ROUND-and-TRUNC-Date-Functions.html). Session-wide NLS configuration, historical calendar cutovers, time-zone names and offsets, spelled numbers, scientific and hexadecimal number models, and per-row conversion masks are outside the supported subset.
+This is a subset of Oracle's [format models](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/Format-Models.html) and [calendar truncation rules](https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ROUND-and-TRUNC-Date-Functions.html). Session-wide NLS configuration, historical calendar cutovers, time-zone identity on output, spelled numbers and per-row conversion masks are outside the supported subset.
 
 ## Empty strings and type conversion
 

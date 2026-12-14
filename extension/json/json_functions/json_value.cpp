@@ -3,7 +3,22 @@
 namespace duckdb {
 
 static void ValueFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+#ifdef DUCKDB_ORACLE_COMPAT
+	// Reuse the parsed document and the executor's buffer lifetime for scalar strings.
+	JSONExecutors::BinaryExecute<string_t>(args, state, result,
+	                                       [](yyjson_val *val, yyjson_alc *alc, Vector &out) -> optional<string_t> {
+		                                       if (yyjson_is_str(val)) {
+			                                       auto length = unsafe_yyjson_get_len(val);
+			                                       if (!length) {
+				                                       return nullopt;
+			                                       }
+			                                       return string_t(unsafe_yyjson_get_str(val), length);
+		                                       }
+		                                       return JSONCommon::JSONValue(val, alc, out);
+	                                       });
+#else
 	JSONExecutors::BinaryExecute<string_t>(args, state, result, JSONCommon::JSONValue);
+#endif
 }
 
 static void ValueManyFunction(DataChunk &args, ExpressionState &state, Vector &result) {

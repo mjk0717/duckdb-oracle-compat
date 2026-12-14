@@ -469,6 +469,18 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 		oracle_compat::Arithmetic(function.FunctionName(), bound_children);
 	}
 	if (function.IsOperator() || function.GetQualifiedName().Path().size() == 1) {
+		if (function.FunctionName() == "substr" && !bound_children.empty() &&
+		    (bound_children[0]->GetReturnType().IsNumeric() || bound_children[0]->GetReturnType().IsTemporal()) &&
+		    func.ParentCatalog().IsSystemCatalog()) {
+			bound_children[0] =
+			    BoundCastExpression::AddCastToType(context, std::move(bound_children[0]), LogicalType::VARCHAR);
+		}
+		if (function.FunctionName() == "to_timestamp" && bound_children.size() == 1 &&
+		    bound_children[0]->GetReturnType().id() == LogicalTypeId::VARCHAR &&
+		    func.ParentCatalog().IsSystemCatalog()) {
+			return BindResult(
+			    BoundCastExpression::AddCastToType(context, std::move(bound_children[0]), LogicalType::TIMESTAMP));
+		}
 		if (!function.IsOperator() && function.FunctionName().StartsWith("regexp_") &&
 		    func.ParentCatalog().IsSystemCatalog()) {
 			// Leave named calls to normal overload resolution, which can reorder arguments.

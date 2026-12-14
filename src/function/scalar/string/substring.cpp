@@ -54,6 +54,13 @@ static string_t SubstringSlice(Vector &result, const char *input_data, int64_t o
 
 // compute start and end characters from the given input size and offset/length
 static bool SubstringStartEnd(int64_t offset, int64_t length, int64_t &start, int64_t &end) {
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (length <= 0) {
+		return false;
+	}
+	start = offset > 0 ? offset - 1 : offset;
+	end = start + length;
+#else
 	if (length == 0) {
 		return false;
 	}
@@ -79,6 +86,7 @@ static bool SubstringStartEnd(int64_t offset, int64_t length, int64_t &start, in
 		end = start;
 		start += length;
 	}
+#endif
 	return true;
 }
 
@@ -89,6 +97,11 @@ static bool SubstringASCIIBounds(int64_t input_size, int64_t offset, int64_t len
 	// Clamp start and end to string bounds
 	auto cast_input_size = UnsafeNumericCast<int64_t>(input_size);
 	if (offset < 0) {
+#ifdef DUCKDB_ORACLE_COMPAT
+		if (offset < -cast_input_size) {
+			return false;
+		}
+#endif
 		start += cast_input_size;
 		end += cast_input_size;
 	}
@@ -159,6 +172,11 @@ string_t SubstringUnicode(Vector &result, string_t input, int64_t offset, int64_
 				}
 			}
 		}
+#ifdef DUCKDB_ORACLE_COMPAT
+		if (current_character < -offset) {
+			return SubstringEmptyString(result);
+		}
+#endif
 		while (start_pos < input_size && !IsCharacter(input_data[start_pos])) {
 			start_pos++;
 		}
@@ -381,11 +399,15 @@ bool TryGetSubstringStatsParameters(BoundFunctionExpression &expr, SubstringStat
 	}
 	// Normalize start offset to 1-based index.
 	if (offset == 0) {
+#ifdef DUCKDB_ORACLE_COMPAT
+		offset = 1;
+#else
 		if (!result.character_count.IsValid() || result.character_count.GetIndex() <= 1) {
 			return false;
 		}
 		offset = 1;
 		result.character_count = result.character_count.GetIndex() - 1;
+#endif
 	}
 	// Reject negative offset.
 	if (offset < 1) {

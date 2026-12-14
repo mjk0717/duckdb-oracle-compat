@@ -138,12 +138,45 @@ void LeastGreatestFunction(DataChunk &args, ExpressionState &state, Vector &resu
 	for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
 		if (input.data[col_idx].GetVectorType() == VectorType::CONSTANT_VECTOR &&
 		    ConstantVector::IsNull(input.data[col_idx])) {
+#ifdef DUCKDB_ORACLE_COMPAT
+			ConstantVector::SetNull(result, count_t(input.size()));
+			return;
+#else
 			// ignore null vector
 			continue;
+#endif
 		}
 
 		auto entries = input.data[col_idx].template Values<T>();
 
+#ifdef DUCKDB_ORACLE_COMPAT
+		// A NULL in any argument is final. Initialize from the first vector only.
+		if (col_idx == 0) {
+			for (idx_t i = 0; i < input.size(); i++) {
+				auto entry = entries[i];
+				result_has_value[i] = entry.IsValid();
+				if (result_has_value[i]) {
+					result_data[i] = entry.GetValue();
+				}
+			}
+		} else if (entries.CanHaveNull()) {
+			for (idx_t i = 0; i < input.size(); i++) {
+				auto entry = entries[i];
+				if (!entry.IsValid()) {
+					result_has_value[i] = false;
+				} else if (result_has_value[i] && OP::template Operation<T>(entry.GetValue(), result_data[i])) {
+					result_data[i] = entry.GetValue();
+				}
+			}
+		} else {
+			for (idx_t i = 0; i < input.size(); i++) {
+				auto value = entries.GetValueUnsafe(i);
+				if (result_has_value[i] && OP::template Operation<T>(value, result_data[i])) {
+					result_data[i] = value;
+				}
+			}
+		}
+#else
 		if (entries.CanHaveNull()) {
 			// potential new null entries: have to check the null mask
 			for (idx_t i = 0; i < input.size(); i++) {
@@ -167,6 +200,7 @@ void LeastGreatestFunction(DataChunk &args, ExpressionState &state, Vector &resu
 				}
 			}
 		}
+#endif
 	}
 	BASE_OP::FinalizeResult(input.size(), result_has_value, result, state);
 	result.SetVectorType(result_type);
@@ -232,8 +266,13 @@ unique_ptr<BaseStatistics> PropagateLeastGreatestStats(ClientContext &context, F
 		NumericStats::SetMax(result, loose);
 	}
 	result.Set(StatsInfo::CAN_HAVE_VALID_VALUES);
+#ifdef DUCKDB_ORACLE_COMPAT
+	if (std::any_of(child_stats.begin(), child_stats.end(),
+	                [](const BaseStatistics &stats) { return stats.CanHaveNull(); })) {
+#else
 	if (!has_nonnull_input) {
 		// the result is NULL only if all inputs are NULL
+#endif
 		result.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
 	}
 	return result.ToUnique();

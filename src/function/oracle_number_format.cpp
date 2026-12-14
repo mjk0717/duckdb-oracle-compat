@@ -13,6 +13,9 @@ enum class Sign { LEADING, PLUS, TRAILING, MINUS, BRACKETS };
 struct NumberModel {
 	Sign sign = Sign::LEADING;
 	bool fill = false;
+	bool hex = false;
+	bool lower = false;
+	bool scientific = false;
 	bool blank_zero = false;
 	bool currency = false;
 	int integers = 0;
@@ -37,6 +40,22 @@ struct NumberModel {
 		if (StringUtil::StartsWith(text, "FM")) {
 			fill = true;
 			text.erase(0, 2);
+		}
+		if (StringUtil::EndsWith(text, "X")) {
+			hex = true;
+			lower = mask.back() == 'x';
+			required = text.front() == '0';
+			if (text.size() > 62 || text.find_first_not_of("X", required) != string::npos) {
+				error();
+			}
+			integers = NumericCast<int>(text.size());
+			width = text.size() + 1;
+			return;
+		}
+		if (StringUtil::EndsWith(text, "EEEE")) {
+			scientific = true;
+			lower = mask.back() == 'e';
+			text.resize(text.size() - 4);
 		}
 		if (StringUtil::StartsWith(text, "S")) {
 			sign = Sign::PLUS;
@@ -101,7 +120,11 @@ struct NumberModel {
 		    (text.find_first_of("DG") != string::npos && text.find_first_of(".,") != string::npos)) {
 			error();
 		}
-		width = whole.size() + (point != 0) + scale + currency + (sign == Sign::BRACKETS ? 2 : 1);
+		if (scientific && (integers != 1 || currency || blank_zero || sign != Sign::LEADING)) {
+			error();
+		}
+		width =
+		    (scientific ? 4 : 0) + whole.size() + (point != 0) + scale + currency + (sign == Sign::BRACKETS ? 2 : 1);
 		if (required) {
 			required = integers - required + 1;
 		}
@@ -195,6 +218,61 @@ struct Digits {
 
 using NumberData = FormatData<NumberModel>;
 
+string_t RenderSpecial(const NumberModel &m, Digits &d, StringHeap &heap, string &out) {
+	out.clear();
+	if (m.hex) {
+		d.Round(0);
+		if (d.negative || d.point > 18) {
+			out.assign(m.width, '#');
+			return heap.AddString(out);
+		}
+		uint64_t n = 0;
+		for (int i = 0; i < d.point; i++) {
+			n = n * 10 + (d.At(i) - '0');
+		}
+		char buffer[16];
+		auto end = std::to_chars(buffer, buffer + sizeof(buffer), n, 16).ptr;
+		const auto size = static_cast<idx_t>(end - buffer);
+		if (size >= m.width) {
+			out.assign(m.width, '#');
+		} else {
+			if (!m.fill || m.required) {
+				out.append(m.width - size - (m.fill ? 1 : 0), m.required ? '0' : ' ');
+				if (m.required && !m.fill) {
+					out[0] = ' ';
+				}
+			}
+			for (auto p = buffer; p < end; p++) {
+				out += m.lower ? *p : StringUtil::CharacterToUpper(*p);
+			}
+		}
+	} else {
+		d.Round(1 + m.scale - d.point);
+		int exponent = d.size ? d.point - 1 : 0;
+		if (!m.fill || d.negative) {
+			out += d.negative ? '-' : ' ';
+		}
+		out += d.At(0);
+		if (m.point) {
+			out += m.point;
+		}
+		int places = m.scale;
+		while (m.fill && places > m.fraction_required && d.At(places) == '0') {
+			places--;
+		}
+		for (int i = 1; i <= places; i++) {
+			out += d.At(i);
+		}
+		out += m.lower ? 'e' : 'E';
+		out += exponent < 0 ? '-' : '+';
+		if (std::abs(exponent) < 10) {
+			out += '0';
+		}
+		out += to_string(std::abs(exponent));
+	}
+	return heap.AddString(out);
+}
+
 string_t RenderNumber(const NumberModel &m, Digits &d, StringHeap &heap, string &out) {
 	d.Round(m.scale);
 	out.clear();
@@ -274,7 +352,8 @@ void PrintNumber(DataChunk &args, ExpressionState &state, Vector &result) {
 		} else {
 			digits.Read(value, scale);
 		}
-		return RenderNumber(model, digits, heap, out);
+		return model.hex || model.scientific ? RenderSpecial(model, digits, heap, out)
+		                                     : RenderNumber(model, digits, heap, out);
 	});
 }
 
@@ -330,6 +409,130 @@ unique_ptr<FunctionData> BindNumber(BindScalarFunctionInput &input) {
 	}
 	return NumberData::Bind(input);
 }
+
+// Pass numeric values through. String columns use the project's bare NUMBER type.
+void ResolvePlainNumber(ResolveScalarFunctionTypesInput &input) {
+	auto &fn = input.GetBoundFunction();
+	auto type = input.GetArguments()[0]->GetReturnType();
+	if (!type.IsNumeric()) {
+		type = LogicalType::DECIMAL(18, 3);
+	}
+	fn.GetArguments()[0] = type;
+	fn.SetReturnType(type);
+}
+
+void PlainNumber(DataChunk &args, ExpressionState &, Vector &result) {
+	result.Reference(args.data[0]);
+}
+
+// Parse the mask once. Accumulate at most 18 digits directly in the decimal's
+// physical representation without allocating a normalized string per row.
+bool ParseNumber(const NumberModel &m, string_t input, int64_t &value) {
+	const char *p = input.GetData();
+	auto end = p + input.GetSize();
+	while (p < end && StringUtil::CharacterIsSpace(*p)) {
+		p++;
+	}
+	while (p < end && StringUtil::CharacterIsSpace(end[-1])) {
+		end--;
+	}
+	if (p == end) {
+		return false;
+	}
+	value = 0;
+	if (m.hex) {
+		if (end - p > m.integers) {
+			return false;
+		}
+		auto parsed = std::from_chars(p, end, value, 16);
+		return parsed.ec == std::errc() && parsed.ptr == end && value >= 0;
+	}
+	bool negative = false;
+	if (m.sign == Sign::BRACKETS && *p == '<' && end[-1] == '>') {
+		negative = true;
+		p++;
+		end--;
+	} else if (m.sign == Sign::TRAILING || m.sign == Sign::MINUS) {
+		if (end[-1] == '-' || end[-1] == '+') {
+			negative = *--end == '-';
+		}
+	} else if (*p == '-' || *p == '+') {
+		negative = *p++ == '-';
+	}
+	if (p < end && m.currency && *p == '$') {
+		p++;
+	}
+	int whole = 0, fraction = 0;
+	bool point = false;
+	auto group_index = string::npos;
+	for (; p < end; p++) {
+		if (StringUtil::CharacterIsDigit(*p)) {
+			if (point ? ++fraction > m.scale : ++whole > m.integers) {
+				return false;
+			}
+			value = value * 10 + (*p - '0');
+		} else if (!point && m.point && *p == m.point) {
+			point = true;
+		} else if (!point && *p == m.group && whole && p + 1 < end && StringUtil::CharacterIsDigit(p[1])) {
+			auto remaining = static_cast<idx_t>(end - p - 1);
+			if (group_index == string::npos) {
+				const auto decimal = m.point ? static_cast<const char *>(memchr(p + 1, m.point, remaining)) : nullptr;
+				remaining = decimal ? static_cast<idx_t>(decimal - p - 1) : remaining;
+				if (remaining >= m.whole.size()) {
+					return false;
+				}
+				group_index = m.whole.size() - remaining - 1;
+			}
+			if (group_index >= m.whole.size() || m.whole[group_index] != ',') {
+				return false;
+			}
+		} else {
+			return false;
+		}
+		if (group_index != string::npos) {
+			group_index++;
+		}
+	}
+	if (!whole && !fraction) {
+		return false;
+	}
+	for (; fraction < m.scale; fraction++) {
+		value *= 10;
+	}
+	if (negative) {
+		value = -value;
+	}
+	return true;
+}
+
+unique_ptr<FunctionData> BindParseNumber(BindScalarFunctionInput &input) {
+	auto data = make_uniq<NumberData>(input);
+	const auto &m = data->model;
+	if (m.scientific || m.integers + m.scale > 18 || (m.hex && m.integers > 14)) {
+		throw BinderException("TO_NUMBER supports up to 18 decimal or 14 hexadecimal digits");
+	}
+	input.GetBoundFunction().SetReturnType(LogicalType::DECIMAL(18, NumericCast<uint8_t>(m.scale)));
+	return std::move(data);
+}
+
+template <bool TRY_PARSE>
+void ParseNumbers(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &model = NumberData::Get(state);
+	UnaryExecutor::Execute<string_t, int64_t>(args.data[0], result, [&](string_t text) -> optional<int64_t> {
+		int64_t value;
+		if (!text.GetSize()) {
+			return nullopt;
+		}
+		if (!ParseNumber(model, text, value)) {
+			if constexpr (TRY_PARSE) {
+				return nullopt;
+			}
+			throw InvalidInputException("Invalid input for Oracle TO_NUMBER");
+		}
+		return value;
+	});
+}
+
 } // namespace
 
 void RegisterNumberFormat(BuiltinFunctions &loader) {
@@ -338,6 +541,18 @@ void RegisterNumberFormat(BuiltinFunctions &loader) {
 	                  LogicalType::VARCHAR, PrintNumber<int32_t>, BindNumber);
 	fn.SetFallible();
 	loader.AddFunction(std::move(fn));
+	ScalarFunction plain(Identifier("__ora_number"), {LogicalType::ANY}, LogicalType::ANY, PlainNumber);
+	plain.SetResolveTypesCallback(ResolvePlainNumber);
+	plain.SetFallible();
+	loader.AddFunction(std::move(plain));
+	for (bool attempt : {false, true}) {
+		ScalarFunction parse(Identifier(attempt ? "__ora_try_number" : "__ora_parse_number"),
+		                     {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
+		                     LogicalType::DECIMAL(18, 3), attempt ? ParseNumbers<true> : ParseNumbers<false>,
+		                     BindParseNumber);
+		parse.SetFallible();
+		loader.AddFunction(std::move(parse));
+	}
 }
 
 } // namespace oracle_compat

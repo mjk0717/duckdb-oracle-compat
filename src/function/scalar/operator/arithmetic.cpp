@@ -1455,6 +1455,11 @@ struct BinaryNumericDivideWrapper {
 				throw OutOfRangeException("Overflow in division of %d / %d", left, right);
 			}
 		} else if (right == 0) {
+#ifdef DUCKDB_ORACLE_COMPAT
+			if constexpr (std::is_same<OP, ModuloOperator>::value) {
+				return left;
+			}
+#endif
 			if (!NULL_ON_ZERO) {
 				ThrowDivisionByZero(fun.get());
 			}
@@ -1475,6 +1480,11 @@ struct BinaryZeroCheckWrapper {
 	template <class FUNC, class OP, class LEFT_TYPE, class RIGHT_TYPE, class RESULT_TYPE>
 	static inline RESULT_TYPE Operation(FUNC fun, LEFT_TYPE left, RIGHT_TYPE right, ValidityMask &mask, idx_t idx) {
 		if (right == 0) {
+#ifdef DUCKDB_ORACLE_COMPAT
+			if constexpr (std::is_same<OP, ModuloOperator>::value) {
+				return left;
+			}
+#endif
 			if (!NULL_ON_ZERO) {
 				ThrowDivisionByZero(fun.get());
 			}
@@ -1502,6 +1512,11 @@ struct BinaryNumericDivideHugeintWrapper {
 				throw OutOfRangeException("Overflow in division of %s / %s", left.ToString(), right.ToString());
 			}
 		} else if (right == 0) {
+#ifdef DUCKDB_ORACLE_COMPAT
+			if constexpr (std::is_same<OP, ModuloOperator>::value) {
+				return left;
+			}
+#endif
 			if (!NULL_ON_ZERO) {
 				ThrowDivisionByZero(fun.get());
 			}
@@ -1653,6 +1668,17 @@ unique_ptr<FunctionData> BindBinaryFloatingPoint(BindScalarFunctionInput &input)
 
 	const auto ieee_ops = Settings::Get<IeeeFloatingPointOpsSetting>(context);
 	const auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
+#ifdef DUCKDB_ORACLE_COMPAT
+	if constexpr (std::is_same<OP, DivideOperator>::value || std::is_same<OP, ModuloOperator>::value) {
+		// Specialize a constant zero without adding a check to the normal IEEE loop.
+		auto divisor = input.TryGetConstant(1);
+		if (divisor && !divisor->IsNull() && *divisor == 0) {
+			bound_function.SetFunctionCallback(
+			    GetBinaryFunctionZeroCheck<OP>(bound_function.GetReturnType().InternalType(), false));
+			return nullptr;
+		}
+	}
+#endif
 	if (ieee_ops) {
 		bound_function.SetFunctionCallback(GetScalarBinaryFunction<OP>(bound_function.GetReturnType().InternalType()));
 	} else {
@@ -2045,6 +2071,10 @@ unique_ptr<BaseStatistics> PropagateModuloStats(ClientContext &context, Function
 		return nullptr;
 	}
 	if (zero_divisor) {
+#ifdef DUCKDB_ORACLE_COMPAT
+		// The dividend itself can be outside the inferred remainder bounds.
+		return nullptr;
+#endif
 		// x % 0 is NaN under IEEE semantics and raises by default: neither must be hidden by derived bounds
 		if (return_type.IsFloating() && Settings::Get<IeeeFloatingPointOpsSetting>(context)) {
 			return nullptr;

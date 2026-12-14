@@ -273,6 +273,9 @@ struct DateModel {
 					throw InvalidInputException("Expected FF1 through FF9 in Oracle datetime format");
 				}
 				directive = width == 3 ? "%g" : width == 6 ? "%f" : width == 9 ? "%n" : nullptr;
+				if (!directive && mode == Mode::TIMESTAMP_INPUT) {
+					directive = width <= 6 ? "%f" : "%n";
+				}
 			}
 			auto text = field == Part::PUNCT ? "." : mask.substr(start, pos - start);
 			bool ordinal = output && width && upper.compare(pos, 2, "TH") == 0;
@@ -383,14 +386,14 @@ int ExpandYear(int number, int current) {
 	return century * 100 + number;
 }
 
-int ReadNumber(const char *&p, const char *end, int width, bool strict, const string_t &input) {
+int ReadNumber(const char *&p, const char *end, int width, bool strict) {
 	int number = 0;
 	const auto start = p;
 	while (p != end && p - start < width && StringUtil::CharacterIsDigit(*p)) {
 		number = number * 10 + (*p++ - '0');
 	}
 	if (start == p || (strict && p - start != width)) {
-		InvalidDate(input);
+		return -1;
 	}
 	return number;
 }
@@ -405,7 +408,7 @@ bool Matches(const char *p, const char *end, const string &text) {
 	return idx_t(end - p) >= text.size() && StringUtil::CIEquals(p, text.size(), text.data(), text.size());
 }
 
-timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_year, int current_month) {
+bool ParseDate(const DateModel &model, string_t input, int current_year, int current_month, timestamp_sec_t &result) {
 	auto p = input.GetData();
 	const auto end = p + input.GetSize();
 	int year = current_year, month = current_month, day = 1, doy = -1, julian = -1, weekday = -1;
@@ -422,7 +425,7 @@ timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_ye
 		if (field == Part::LITERAL || field == Part::PUNCT) {
 			if (el.fx || field == Part::LITERAL) {
 				if (!Matches(p, end, el.text)) {
-					InvalidDate(input);
+					return false;
 				}
 				p += el.text.size();
 			} else {
@@ -435,7 +438,7 @@ timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_ye
 						SkipSpaces(p, end);
 					} else {
 						if (!full_width && p != end) {
-							InvalidDate(input);
+							return false;
 						}
 						require_width = true;
 					}
@@ -461,7 +464,7 @@ timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_ye
 				}
 			}
 			if (!found) {
-				InvalidDate(input);
+				return false;
 			}
 			month = found;
 			require_width = false;
@@ -479,7 +482,7 @@ timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_ye
 				}
 			}
 			if (index < 0) {
-				InvalidDate(input);
+				return false;
 			}
 			p += longest;
 			switch (field) {
@@ -504,11 +507,15 @@ timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_ye
 			bc = *p++ == '-';
 		}
 		if (field == Part::GROUP_YEAR) {
-			year = ReadNumber(p, end, 1, true, input) * 1000;
-			if (p == end || *p++ != ',') {
-				InvalidDate(input);
+			year = ReadNumber(p, end, 1, true) * 1000;
+			if (year < 0 || p == end || *p++ != ',') {
+				return false;
 			}
-			year += ReadNumber(p, end, 3, true, input);
+			auto remainder = ReadNumber(p, end, 3, true);
+			if (remainder < 0) {
+				return false;
+			}
+			year += remainder;
 			continue;
 		}
 		const auto start = p;
@@ -520,7 +527,10 @@ timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_ye
 			}
 			width = next - p >= el.following_digits + 4 ? 4 : 2;
 		}
-		const auto number = ReadNumber(p, end, width, (el.fx && !el.fm) || require_width, input);
+		const auto number = ReadNumber(p, end, width, (el.fx && !el.fm) || require_width);
+		if (number < 0) {
+			return false;
+		}
 		full_width = p - start == width;
 		require_width = false;
 		switch (field) {
@@ -569,14 +579,14 @@ timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_ye
 			second = number % 60;
 			break;
 		default:
-			InvalidDate(input);
+			return false;
 		}
 	}
 	if (!model.parts.back().fx) {
 		SkipSpaces(p, end);
 	}
 	if (p != end || hour > 23 || minute > 59 || second > 59 || (twelve && (hour == 0 || hour > 12))) {
-		InvalidDate(input);
+		return false;
 	}
 	if (meridian >= 0) {
 		hour = hour % 12 + meridian * 12;
@@ -584,29 +594,30 @@ timestamp_sec_t ParseDate(const DateModel &model, string_t input, int current_ye
 	date_t date;
 	if (julian >= 0) {
 		if (julian < 1 || julian > 5373484) {
-			InvalidDate(input);
+			return false;
 		}
 		date = date_t(julian - 2440588);
 	} else {
 		if (year == 0 || year > 9999 || (bc && year > 4712)) {
-			InvalidDate(input);
+			return false;
 		}
 		if (bc) {
 			year = 1 - year;
 		}
 		if (doy >= 0) {
 			if (doy < 1 || doy > 365 + int(Date::IsLeapYear(year))) {
-				InvalidDate(input);
+				return false;
 			}
 			date = date_t(Date::FromDate(year, 1, 1).days + doy - 1);
 		} else if (!Date::TryFromDate(year, month, day, date)) {
-			InvalidDate(input);
+			return false;
 		}
 	}
 	if (weekday >= 0 && weekday != Date::ExtractISODayOfTheWeek(date) % 7 + 1) {
-		InvalidDate(input);
+		return false;
 	}
-	return timestamp_sec_t(int64_t(date.days) * Interval::SECS_PER_DAY + hour * 3600 + minute * 60 + second);
+	result = timestamp_sec_t(int64_t(date.days) * Interval::SECS_PER_DAY + hour * 3600 + minute * 60 + second);
+	return true;
 }
 
 // A pair containing a non-digit must not become a valid number after subtraction.
@@ -652,19 +663,9 @@ bool TryFixedDate(string_t input, idx_t length, timestamp_sec_t &result) {
 	return true;
 }
 
+template <bool TRY_PARSE>
 void ReadDate(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &model = ParseData::Get(state);
-	if (model.fixed_length) {
-		UnaryExecutor::Execute<string_t, timestamp_sec_t>(args.data[0], result, [&](string_t input) {
-			timestamp_sec_t parsed;
-			if (TryFixedDate(input, model.fixed_length, parsed)) {
-				return parsed;
-			}
-			// Oracle permits different separators, abbreviated names and missing leading zeros.
-			return ParseDate(model, input, 0, 0);
-		});
-		return;
-	}
 	int32_t year = 0, month = 0, day;
 	if (model.needs_today) {
 		if (args.ColumnCount() != 4 || args.data[3].GetVectorType() != VectorType::CONSTANT_VECTOR ||
@@ -673,8 +674,19 @@ void ReadDate(DataChunk &args, ExpressionState &state, Vector &result) {
 		}
 		Date::Convert(Timestamp::GetDate(args.data[3].Values<timestamp_t>()[0].GetValue()), year, month, day);
 	}
-	UnaryExecutor::Execute<string_t, timestamp_sec_t>(
-	    args.data[0], result, [&](string_t input) { return ParseDate(model, input, year, month); });
+	using R = typename std::conditional<TRY_PARSE, optional<timestamp_sec_t>, timestamp_sec_t>::type;
+	UnaryExecutor::Execute<string_t, timestamp_sec_t>(args.data[0], result, [&](string_t input) -> R {
+		timestamp_sec_t parsed;
+		if ((model.fixed_length && TryFixedDate(input, model.fixed_length, parsed)) ||
+		    ParseDate(model, input, year, month, parsed)) {
+			return parsed;
+		}
+		if constexpr (TRY_PARSE) {
+			return nullopt;
+		} else {
+			InvalidDate(input);
+		}
+	});
 }
 
 void AppendNumber(string &out, int value, int width) {
@@ -902,6 +914,9 @@ void PrintDate(DataChunk &args, ExpressionState &state, Vector &result) {
 }
 
 bool NumberMask(const string &mask) {
+	if (!mask.empty() && (mask.back() == 'X' || mask.back() == 'x')) {
+		return true;
+	}
 	bool quoted = false;
 	for (idx_t pos = 0; pos < mask.size(); pos++) {
 		if (mask[pos] == '"') {
@@ -947,8 +962,11 @@ void RegisterFormats(BuiltinFunctions &loader) {
 		scalar.SetFallible();
 		loader.AddFunction(std::move(scalar));
 	};
-	reg("__ora_parse_date", LogicalType::VARCHAR, LogicalType::TIMESTAMP_S, ReadDate, ParseData::Bind, false);
-	reg("__ora_parse_date_now", LogicalType::VARCHAR, LogicalType::TIMESTAMP_S, ReadDate, ParseData::Bind, true);
+	reg("__ora_parse_date", LogicalType::VARCHAR, LogicalType::TIMESTAMP_S, ReadDate<false>, ParseData::Bind, false);
+	reg("__ora_parse_date_now", LogicalType::VARCHAR, LogicalType::TIMESTAMP_S, ReadDate<false>, ParseData::Bind, true);
+	reg("__ora_nullable_date", LogicalType::VARCHAR, LogicalType::TIMESTAMP_S, ReadDate<true>, ParseData::Bind, false);
+	reg("__ora_nullable_date_now", LogicalType::VARCHAR, LogicalType::TIMESTAMP_S, ReadDate<true>, ParseData::Bind,
+	    true);
 	reg("__ora_format_date", LogicalType::TIMESTAMP, LogicalType::VARCHAR, PrintDate<timestamp_t>, PrintData::Bind,
 	    false);
 	reg("__ora_format_ns", LogicalType::TIMESTAMP_NS, LogicalType::VARCHAR, PrintDate<timestamp_ns_t>, PrintData::Bind,

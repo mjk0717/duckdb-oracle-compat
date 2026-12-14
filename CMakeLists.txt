@@ -1418,7 +1418,8 @@ duckdb_link_deferred_extension_libraries()
 
 # core_functions may be configured before the optional extension list is complete.
 if(DUCKDB_EXTENSION_ORACLE_COMPAT_SHOULD_LINK)
-  foreach(target duckdb_core_functions_string duckdb_core_functions_distributive)
+  foreach(target duckdb_core_functions_string duckdb_core_functions_distributive
+                 duckdb_core_functions_generic duckdb_func_ops_main duckdb_parser_peg_tokenizer json_extension)
     if(TARGET ${target})
       target_compile_definitions(${target} PRIVATE DUCKDB_ORACLE_COMPAT)
     endif()

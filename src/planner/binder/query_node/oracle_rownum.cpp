@@ -7,6 +7,7 @@
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
 
 namespace duckdb {
 namespace oracle_compat {
@@ -45,11 +46,18 @@ unique_ptr<ParsedExpression> RowNumBound(const ParsedExpression &expr, BindConte
 	if (flip) {
 		type = FlipComparisonExpression(type);
 	}
+	// An unknown upper bound rejects the first row. LIMIT NULL would instead remove the bound.
+	auto bound_value = [&]() {
+		auto value = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE);
+		value->GetChildrenMutable().push_back(right.Copy());
+		value->GetChildrenMutable().push_back(ConstantExpression::Integer(0));
+		return value;
+	};
 	if (type == ExpressionType::COMPARE_LESSTHANOREQUALTO) {
-		return Call("greatest", ConstantExpression::Integer(0), Call("floor", right.Copy()));
+		return Call("greatest", ConstantExpression::Integer(0), Call("floor", bound_value()));
 	}
 	if (type == ExpressionType::COMPARE_LESSTHAN) {
-		auto last = Call("greatest", ConstantExpression::Integer(1), Call("ceil", right.Copy()));
+		auto last = Call("greatest", ConstantExpression::Integer(1), Call("ceil", bound_value()));
 		return Call("-", std::move(last), ConstantExpression::Integer(1));
 	}
 	if (type == ExpressionType::COMPARE_EQUAL || type == ExpressionType::COMPARE_GREATERTHAN ||
