@@ -1,3 +1,6 @@
+> **Unofficial fork** · This branch adds [optional support for selected Oracle SQL syntax](extension/oracle_compat/README.md).
+> The default build retains upstream DuckDB behavior. This fork is independent of the DuckDB Foundation and Oracle Corporation.
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="https://duckdb.org/images/designmanual/DuckDB_inline-lightmode.svg">

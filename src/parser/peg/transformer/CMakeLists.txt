@@ -49,6 +49,11 @@ add_library_unity(
   transform_use.cpp
   transform_vacuum.cpp)
 
+if(DUCKDB_EXTENSION_ORACLE_COMPAT_SHOULD_LINK)
+  target_compile_definitions(duckdb_parser_peg_transformer
+                             PRIVATE DUCKDB_ORACLE_COMPAT)
+endif()
+
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_parser_peg_transformer>
     PARENT_SCOPE)

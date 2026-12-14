@@ -143,6 +143,33 @@ static unique_ptr<ParsedExpression> TransformParserFunctionRewrite(const string 
 	return nullptr;
 }
 
+#ifdef DUCKDB_ORACLE_COMPAT
+// Build the same nodes as COALESCE and searched CASE without expanding a catalog macro.
+static unique_ptr<ParsedExpression> TransformOracleNullFunction(const string &name, vector<FunctionArgument> &args) {
+	const bool is_nvl = name == "nvl";
+	if (args.size() != (is_nvl ? 2U : 3U)) {
+		throw ParserException("Wrong number of arguments to %s", name);
+	}
+	for (const auto &arg : args) {
+		if (arg.HasName()) {
+			throw ParserException("Named arguments are not supported in %s", name);
+		}
+	}
+	auto first = std::move(args[0].GetExpressionMutable());
+	auto second = std::move(args[1].GetExpressionMutable());
+	if (is_nvl) {
+		return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE, std::move(first), std::move(second));
+	}
+	auto result = make_uniq<CaseExpression>();
+	CaseCheck check;
+	check.when_expr = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(first));
+	check.then_expr = std::move(second);
+	result->CaseChecksMutable().push_back(std::move(check));
+	result->ElseMutable() = std::move(args[2].GetExpressionMutable());
+	return std::move(result);
+}
+#endif
+
 //! Makes a call on a value, as x.f(y), the call f(x, y) with the rewrites of a method call
 static unique_ptr<ParsedExpression> TransformMethodCall(unique_ptr<ParsedExpression> value,
                                                         unique_ptr<FunctionExpression> function) {
@@ -297,6 +324,17 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		function_children.clear();
 	}
 	auto lowercase_name = StringUtil::Lower(qualified_function.Name().GetIdentifierName());
+
+#ifdef DUCKDB_ORACLE_COMPAT
+	// Leave schema-qualified names to normal function lookup.
+	if (qualified_function.Path().size() == 1 && (lowercase_name == "nvl" || lowercase_name == "nvl2")) {
+		if (distinct || !order_modifier->orders.empty() || filter_expr || over_clause || export_clause ||
+		    function_expression_arguments.has_ignore_nulls) {
+			throw ParserException("Aggregate and window modifiers are not supported in %s", lowercase_name);
+		}
+		return TransformOracleNullFunction(lowercase_name, function_children);
+	}
+#endif
 
 	if (over_clause) {
 		if (transformer.in_window_definition) {

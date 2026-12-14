@@ -1,0 +1,219 @@
+# name: extension/oracle_compat/test/sql/oracle_compat.test
+# description: Oracle syntax resolves to native types and expressions
+# group: [oracle_compat]
+
+require oracle_compat
+
+query T
+SELECT dummy FROM DUAL;
+----
+X
+
+statement ok
+CREATE TABLE emp (
+    id NUMBER(9) PRIMARY KEY,
+    name VARCHAR2(20),
+    department NVARCHAR2(20),
+    amount NUMBER(12, 2),
+    ratio BINARY_FLOAT,
+    weight BINARY_DOUBLE
+);
+
+statement ok
+INSERT INTO emp VALUES (1, 'Ada', '영업', 12.345, 1.5, 3.25), (2, NULL, NULL, NULL, NULL, NULL);
+
+query TTTTTT
+SELECT typeof(id), typeof(name), typeof(department), typeof(amount), typeof(ratio), typeof(weight)
+FROM emp WHERE id = 1;
+----
+DECIMAL(9,0)	VARCHAR	VARCHAR	DECIMAL(12,2)	FLOAT	DOUBLE
+
+query ITTI
+SELECT id, NVL(name, 'unknown'), NVL(department, '-'), NVL2(amount, amount, 0)
+FROM emp ORDER BY id;
+----
+1	Ada	영업	12.35
+2	unknown	-	0.00
+
+query ITI
+SELECT NvL(NULL, 7), nvl2(0, 'yes', 'no'), NVL2(NULL, 1, 2) FROM dual;
+----
+7	yes	2
+
+query III
+SELECT NVL(NULL, NULL), NVL2(1, NULL, 2), NVL2(NULL, 1, NULL) FROM dual;
+----
+NULL	NULL	NULL
+
+query II
+SELECT NVL(1, error('unused')), NVL2(NULL, error('unused'), NVL(NULL, 2));
+----
+1	2
+
+# Each input occurs only once after the rewrite.
+statement ok
+CREATE SEQUENCE calls;
+
+query II
+SELECT NVL2(nextval('calls'), 9, 8), NVL(1, nextval('calls'));
+----
+9	1
+
+query I
+SELECT currval('calls');
+----
+1
+
+statement ok
+CREATE SCHEMA custom;
+
+statement ok
+CREATE MACRO custom.nvl(x, y) AS x + y;
+
+query II
+SELECT custom.nvl(2, 3), NVL(2, 3);
+----
+5	2
+
+query III
+SELECT CAST('999999999999999999' AS NUMBER(18)), CAST('-.125' AS NUMBER(3,3)), 0::NuMbEr(1);
+----
+999999999999999999	-0.125	0
+
+statement ok
+PREPARE amount_or_zero AS SELECT NVL(CAST($1 AS NUMBER(9, 2)), 0) FROM dual;
+
+query I
+EXECUTE amount_or_zero(NULL);
+----
+0.00
+
+query I
+EXECUTE amount_or_zero(42.5);
+----
+42.50
+
+# The same names must still work when used as column identifiers.
+query IT
+SELECT number, varchar2 FROM (SELECT 7 AS number, 'x' AS varchar2);
+----
+7	x
+
+# Compare physical plans, including scan filters, without hardcoding how the plan is printed.
+query II nosort oracle_native_plan
+EXPLAIN (FORMAT JSON)
+SELECT sum(coalesce(amount, 0)) AS total, sum(CASE WHEN name IS NOT NULL THEN 1 ELSE 0 END) AS named_count
+FROM emp WHERE id >= CAST(2 AS DECIMAL(9));
+----
+
+query II nosort oracle_native_plan
+EXPLAIN (FORMAT JSON)
+SELECT sum(nvl(amount, 0)) AS total, sum(nvl2(name, 1, 0)) AS named_count
+FROM emp WHERE id >= CAST(2 AS NUMBER(9));
+----
+
+query II nosort oracle_native_results
+SELECT sum(coalesce(amount, 0)), sum(CASE WHEN name IS NOT NULL THEN 1 ELSE 0 END) FROM emp;
+----
+
+query II nosort oracle_native_results
+SELECT sum(nvl(amount, 0)), sum(nvl2(name, 1, 0)) FROM emp;
+----
+
+# User objects keep precedence over the fallback system view.
+statement ok
+CREATE TEMP TABLE dual AS SELECT 'user' AS dummy;
+
+query T
+SELECT dummy FROM dual;
+----
+user
+
+statement ok
+DROP TABLE dual;
+
+query T
+SELECT dummy FROM dual;
+----
+X
+
+# Loading the extension does not change DuckDB's default types or empty strings.
+query III
+SELECT typeof(0::DECIMAL), typeof(DATE '2026-01-01'), length(NVL('', 'fallback'));
+----
+DECIMAL(18,3)	DATE	0
+
+statement error
+SELECT 1::NUMBER;
+----
+requires type parameters
+
+statement error
+SELECT 1::NUMBER(10, 1, 2);
+----
+does not accept type parameters
+
+statement error
+SELECT 123::NUMBER(2);
+----
+Could not cast value 123 to DECIMAL(2,0)
+
+statement error
+SELECT 1::NUMBER(19,2);
+----
+NUMBER supports precision from 1 to 18
+
+statement error
+SELECT 1::NUMBER(0);
+----
+NUMBER supports precision from 1 to 18
+
+statement error
+SELECT 1::NUMBER(2,3);
+----
+NUMBER supports scale from 0 to the declared precision
+
+statement error
+SELECT 1::NUMBER(5,-1);
+----
+NUMBER supports scale from 0 to the declared precision
+
+statement error
+SELECT 'abc'::VARCHAR2(0);
+----
+require a positive length
+
+statement error
+SELECT 'abc'::NVARCHAR2(-1);
+----
+require a positive length
+
+statement error
+SELECT 'abc'::VARCHAR2;
+----
+requires type parameters
+
+statement error
+SELECT NVL(1) FROM dual;
+----
+Wrong number of arguments to nvl
+
+statement error
+SELECT NVL2(1, 2) FROM dual;
+----
+Wrong number of arguments to nvl2
+
+statement error
+SELECT NVL(x := NULL, y := 42);
+----
+Named arguments are not supported in nvl
+
+statement error
+SELECT NVL2(1, 2, 3) OVER ();
+----
+Aggregate and window modifiers are not supported in nvl2
+
+statement error
+SELECT NVL(NULL, 1) FILTER (WHERE FALSE);
+----
+Aggregate and window modifiers are not supported in nvl
