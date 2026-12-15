@@ -664,6 +664,8 @@ public:
 
 	bool in_window_definition = false;
 	bool has_anonymous_parameters = false;
+	//! A SELECT item containing a dialect rewrite can use its source text as the default column name.
+	idx_t expression_name_rewrites = 0;
 
 	friend class StackChecker<PEGTransformer>;
 	idx_t stack_depth = 0;
@@ -819,6 +821,10 @@ public:
 	static void InitializeSimpleSelectTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeSimpleSelectTrampoline(PEGTransformer &transformer,
 	                                                                      GeneratedTransformProcess &process);
+	static void InitializeExpressionOptIdentifierTrampoline(PEGTransformer &transformer,
+	                                                        GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
+	FinalizeExpressionOptIdentifierTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static void InitializeTableRefTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeTableRefTrampoline(PEGTransformer &transformer,
 	                                                                  GeneratedTransformProcess &process);
@@ -2637,8 +2643,6 @@ public:
 	                                                                         GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeExpressionAsCollabelTrampoline(PEGTransformer &transformer,
 	                                                                              GeneratedTransformProcess &process);
-	static arena_ptr<TransformResultValue>
-	FinalizeExpressionOptIdentifierTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeValuesClauseTrampoline(PEGTransformer &transformer,
 	                                                                      GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeValuesExpressionsTrampoline(PEGTransformer &transformer,
@@ -4533,9 +4537,6 @@ public:
 	static unique_ptr<ParsedExpression> TransformExpressionAsCollabel(PEGTransformer &transformer,
 	                                                                  unique_ptr<ParsedExpression> expression,
 	                                                                  const Identifier &col_label_or_string);
-	static unique_ptr<ParsedExpression> TransformExpressionOptIdentifier(PEGTransformer &transformer,
-	                                                                     unique_ptr<ParsedExpression> expression,
-	                                                                     const optional<Identifier> &identifier);
 	static unique_ptr<SelectStatement>
 	TransformValuesClause(PEGTransformer &transformer, vector<vector<unique_ptr<ParsedExpression>>> values_expressions);
 	static vector<unique_ptr<ParsedExpression>>

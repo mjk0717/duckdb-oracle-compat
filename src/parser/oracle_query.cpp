@@ -1,4 +1,5 @@
 #include "oracle_query.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/parser/oracle_interval.hpp"
 
 #include "duckdb/parser/peg/compiled_grammar.hpp"
@@ -38,6 +39,47 @@ string Query::Text(idx_t start, idx_t end) const {
 	return result;
 }
 
+// The second parse only sees the translated SQL. Keep the source of unaliased calls before that happens.
+static void PreserveCallNames(Query &query, idx_t begin, idx_t end) {
+	auto source = query.tokens.Source();
+	if (!source) {
+		return;
+	}
+	if (query.Is(begin, "distinct") && query.Is(begin + 1, "on") && query.Is(begin + 2, "(")) {
+		begin = query.Next(begin + 2);
+	} else if (query.Is(begin, "distinct") || query.Is(begin, "all") || query.Is(begin, "unique")) {
+		begin++;
+	}
+	const auto offset = query.tokens.Position();
+	while (begin < end) {
+		auto item = begin;
+		while (begin < end && !query.Is(begin, ",")) {
+			begin = query.Next(begin);
+		}
+		const auto stop = begin++;
+		if (item == stop || query.Is(item + 1, ":")) {
+			continue;
+		}
+		const auto &last = query.tokens.GetToken(offset + stop - 1);
+		if (last.text != ")") {
+			continue;
+		}
+		bool rewritten = false;
+		for (idx_t j = item; j < stop; j++) {
+			if (query.Is(j, "subquery") || (query.Is(j, "columns") && query.Is(j + 1, "("))) {
+				rewritten = false;
+				break;
+			}
+			rewritten |= query.parts[j].text != query.tokens.GetToken(offset + j).text;
+		}
+		if (rewritten) {
+			const auto start = query.tokens.GetToken(offset + item).offset;
+			auto name = source->substr(start, last.offset + last.length - start);
+			query.parts[stop - 1].text += " AS " + SQLQuotedIdentifier::ToString(name);
+		}
+	}
+}
+
 string Query::Select(idx_t begin, idx_t end) {
 	idx_t from = end, where = end, start = end, connect = end, tail = end;
 	bool outer = false;
@@ -57,21 +99,23 @@ string Query::Select(idx_t begin, idx_t end) {
 			break;
 		}
 	}
+	const auto source_end = MinValue(tail, MinValue(start, connect));
 	for (idx_t i = begin; i + 2 < end; i++) {
 		if (Is(i, "(") && Is(i + 1, "+") && Is(i + 2, ")")) {
-			if (i <= where || i >= MinValue(tail, MinValue(start, connect))) {
+			if (i <= where || i >= source_end) {
 				throw ParserException("Oracle (+) is only supported in WHERE predicates");
 			}
 			outer = true;
 		}
 	}
+	PreserveCallNames(*this, begin + 1, MinValue(from, MinValue(where, source_end)));
 	JoinSQL joined;
 	if (outer) {
 		changed = true;
 		if (from >= where) {
 			throw ParserException("Oracle (+) requires a FROM list");
 		}
-		joined = OuterJoin(begin, from, where, MinValue(tail, MinValue(start, connect)));
+		joined = OuterJoin(begin, from, where, source_end);
 	}
 	if (connect != end) {
 		changed = true;
@@ -93,7 +137,7 @@ string Query::Rewrite(idx_t begin, idx_t end, idx_t depth) {
 			continue;
 		}
 		const auto close = parts[i].close;
-		if (Is(i + 1, "select") || Is(i + 1, "with")) {
+		if (Is(i + 1, "select") || Is(i + 1, "with") || Is(i + 1, "describe")) {
 			parts[i].text = "(" + Rewrite(i + 1, close, depth + 1) + ")";
 			parts[i].key = "subquery";
 			for (idx_t j = i + 1; j <= close; j++) {
@@ -415,7 +459,7 @@ unique_ptr<SQLStatement> TryParse(TokenIterator &tokens, ParserOptions &options,
 	if (!candidate) {
 		return nullptr;
 	}
-	Query query {options, grammar, {}};
+	Query query {options, grammar, tokens, {}};
 	auto &parts = query.parts;
 	vector<idx_t> open;
 	idx_t parameter = 0;

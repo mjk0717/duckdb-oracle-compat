@@ -65,6 +65,11 @@ rules:
     init: InitializeSimpleSelectTrampoline
     finalize: FinalizeSimpleSelectTrampoline
 
+  ExpressionOptIdentifier:
+    mode: manual
+    init: InitializeExpressionOptIdentifierTrampoline
+    finalize: FinalizeExpressionOptIdentifierTrampoline
+
   TableRef:
     mode: manual
     init: InitializeTableRefTrampoline

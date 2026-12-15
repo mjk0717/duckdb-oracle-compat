@@ -29,6 +29,10 @@
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
 #include "duckdb/parser/query_node/copy_query_node.hpp"
+#ifdef DUCKDB_ORACLE_COMPAT
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/token_iterator.hpp"
+#endif
 
 namespace duckdb {
 
@@ -1879,12 +1883,40 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformExpressionAsCollabe
 	return expression;
 }
 
-unique_ptr<ParsedExpression> PEGTransformerFactory::TransformExpressionOptIdentifier(
-    PEGTransformer &transformer, unique_ptr<ParsedExpression> expression, const optional<Identifier> &identifier) {
-	if (identifier) {
-		expression->SetAlias(*identifier);
+void PEGTransformerFactory::InitializeExpressionOptIdentifierTrampoline(PEGTransformer &transformer,
+                                                                        GeneratedTransformProcess &process) {
+	process.ReserveChildSlots(1);
+#ifdef DUCKDB_ORACLE_COMPAT
+	process.manual_state = transformer.expression_name_rewrites;
+#endif
+	auto &expression = process.parse_result.Cast<ListParseResult>().GetChild(0);
+	process.PushChild({transformer.GetRule(PEGRuleId::Expression), expression}, 0);
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeExpressionOptIdentifierTrampoline(PEGTransformer &transformer,
+                                                                 GeneratedTransformProcess &process) {
+	auto &list = process.parse_result.Cast<ListParseResult>();
+	auto expression = process.TakeResult<unique_ptr<ParsedExpression>>(0);
+	auto &label = list.Child<OptionalParseResult>(1);
+	if (label.HasResult()) {
+		expression->SetAlias(label.GetResult().Cast<IdentifierParseResult>().identifier);
 	}
-	return expression;
+#ifdef DUCKDB_ORACLE_COMPAT
+	// Preserve the whole SELECT item, including nested calls, without aliasing function arguments.
+	if (transformer.expression_name_rewrites != process.manual_state && !expression->HasAlias()) {
+		// COLUMNS expands to multiple outputs whose names are assigned by the binder.
+		bool expands = false;
+		ParsedExpressionIterator::VisitExpression<StarExpression>(*expression,
+		                                                          [&](const StarExpression &) { expands = true; });
+		auto source = transformer.token_iterator.Source();
+		auto location = list.GetChild(0).GetLocation();
+		if (!expands && source && location.IsValid() && location.length && location.End() <= source->size()) {
+			expression->SetAlias(Identifier(source->substr(location.Start(), location.length)));
+		}
+	}
+#endif
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(expression));
 }
 
 unique_ptr<SelectStatement>

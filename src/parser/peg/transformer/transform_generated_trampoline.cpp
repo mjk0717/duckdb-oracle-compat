@@ -9570,8 +9570,8 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeColIdExpressionTrampoline, &FRAME_PLAN_ColIdExpression},
     {"ExpressionAsCollabel", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeExpressionAsCollabelTrampoline, &FRAME_PLAN_ExpressionAsCollabel},
-    {"ExpressionOptIdentifier", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeExpressionOptIdentifierTrampoline, &FRAME_PLAN_DatabasePath},
+    {"ExpressionOptIdentifier", &PEGTransformerFactory::InitializeExpressionOptIdentifierTrampoline,
+     &PEGTransformerFactory::FinalizeExpressionOptIdentifierTrampoline, nullptr},
     {"ValuesClause", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeValuesClauseTrampoline, &FRAME_PLAN_ValuesClause},
     {"ValuesExpressions", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -19774,20 +19774,6 @@ PEGTransformerFactory::FinalizeExpressionAsCollabelTrampoline(PEGTransformer &tr
 	auto expression = process.TakeResult<unique_ptr<ParsedExpression>>(0);
 	auto col_label_or_string = process.TakeResult<Identifier>(1);
 	auto result = TransformExpressionAsCollabel(transformer, std::move(expression), col_label_or_string);
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
-}
-
-arena_ptr<TransformResultValue>
-PEGTransformerFactory::FinalizeExpressionOptIdentifierTrampoline(PEGTransformer &transformer,
-                                                                 GeneratedTransformProcess &process) {
-	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto expression = process.TakeResult<unique_ptr<ParsedExpression>>(0);
-	optional<Identifier> bare_col_label {};
-	auto &bare_col_label_opt = list_pr.GetChild(1).Cast<OptionalParseResult>();
-	if (bare_col_label_opt.HasResult()) {
-		bare_col_label = bare_col_label_opt.GetResult().Cast<IdentifierParseResult>().identifier;
-	}
-	auto result = TransformExpressionOptIdentifier(transformer, std::move(expression), bare_col_label);
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
 }
 

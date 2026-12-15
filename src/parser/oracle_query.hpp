@@ -24,6 +24,7 @@ struct JoinSQL {
 struct Query {
 	ParserOptions &options;
 	const CompiledGrammar &grammar;
+	const TokenIterator &tokens;
 	vector<Part> parts;
 	bool changed = false;
 

@@ -333,11 +333,13 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 	auto lowercase_name = StringUtil::Lower(qualified_function.Name().GetIdentifierName());
 #ifdef DUCKDB_ORACLE_COMPAT
 	if (qualified_function.Path().size() == 1) {
+		const auto original_arity = function_children.size();
 		if (!distinct && !filter_expr && !over_clause && !export_clause && !within_group_clause &&
 		    order_modifier->orders.empty() && !function_expression_arguments.has_ignore_nulls &&
 		    std::none_of(function_children.begin(), function_children.end(),
 		                 [](const FunctionArgument &arg) { return arg.HasName(); })) {
 			if (auto rewritten = oracle_compat::OracleScalar(lowercase_name, function_children)) {
+				transformer.expression_name_rewrites++;
 				return rewritten;
 			}
 		}
@@ -367,6 +369,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 			    function_expression_arguments.has_ignore_nulls) {
 				throw ParserException("Unsupported modifier for Oracle hypothetical rank");
 			}
+			transformer.expression_name_rewrites++;
 			return oracle_compat::HypotheticalRank(lowercase_name, function_children, *within_group_clause);
 		}
 		if (within_group_clause && lowercase_name == "listagg") {
@@ -379,6 +382,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 			order_modifier->orders = std::move(*within_group_clause);
 			oracle_compat::OracleOrdering(order_modifier->orders);
 			within_group_clause = nullopt;
+			transformer.expression_name_rewrites++;
 		}
 		if (StringUtil::StartsWith(lowercase_name, "__ora_keep_first_") ||
 		    StringUtil::StartsWith(lowercase_name, "__ora_keep_last_")) {
@@ -393,6 +397,10 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		}
 		if (lowercase_name == "stddev" || lowercase_name == "variance") {
 			lowercase_name = "__ora_" + lowercase_name;
+		}
+		if (original_arity != function_children.size() ||
+		    !StringUtil::CIEquals(lowercase_name, qualified_function.Name().GetIdentifierName())) {
+			transformer.expression_name_rewrites++;
 		}
 	}
 #endif
@@ -424,6 +432,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		    function_expression_arguments.has_ignore_nulls) {
 			throw ParserException("Aggregate and window modifiers are not supported in %s", lowercase_name);
 		}
+		transformer.expression_name_rewrites++;
 		return oracle_compat::DateCall(lowercase_name, function_children);
 	}
 	if (qualified_function.Path().size() == 1 && (lowercase_name == "nvl" || lowercase_name == "nvl2" ||
@@ -432,6 +441,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 		    function_expression_arguments.has_ignore_nulls) {
 			throw ParserException("Aggregate and window modifiers are not supported in %s", lowercase_name);
 		}
+		transformer.expression_name_rewrites++;
 		return TransformOracleNullFunction(lowercase_name, function_children);
 	}
 #endif
@@ -467,6 +477,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 #ifdef DUCKDB_ORACLE_COMPAT
 		if (qualified_function.Path().size() == 1) {
 			if (lowercase_name == "ratio_to_report") {
+				transformer.expression_name_rewrites++;
 				return oracle_compat::ReportRatio(std::move(expr));
 			}
 			if (within_group_clause && (lowercase_name == "percentile_cont" || lowercase_name == "percentile_disc")) {
@@ -2910,6 +2921,7 @@ TrimArguments PEGTransformerFactory::TransformTrimArguments(PEGTransformer &tran
 		// TRIM(... FROM ...) accepts one character. The standalone LTRIM and RTRIM
 		// functions continue to accept a set of characters.
 		result.trim_direction = "__ora_" + (trim_direction ? *trim_direction : string("trim"));
+		transformer.expression_name_rewrites++;
 #endif
 		result.expressions.push_back(std::move(*trim_source));
 	}
@@ -2993,6 +3005,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCastExpression(PEGT
                                                                             CastArguments cast_arguments) {
 #ifdef DUCKDB_ORACLE_COMPAT
 	if (oracle_compat::DateTypeName(cast_arguments.type)) {
+		transformer.expression_name_rewrites++;
 		return oracle_compat::DateSeconds(std::move(cast_arguments.expression), cast_or_try_cast);
 	}
 #endif

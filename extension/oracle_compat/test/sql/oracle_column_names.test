@@ -1,0 +1,125 @@
+# name: extension/oracle_compat/test/sql/oracle_column_names.test
+# description: Preserve unaliased Oracle expressions in result column names
+# group: [oracle_compat]
+
+require oracle_compat
+
+statement ok
+CREATE TABLE names_input(d DATE, s VARCHAR, n INTEGER);
+
+statement ok
+INSERT INTO names_input VALUES (DATE '2024-02-29', '20240229', 7);
+
+# Native formatting, Oracle-specific format models and casts all retain the input spelling.
+query T
+SELECT column_name FROM (DESCRIBE SELECT
+    TO_CHAR(d, 'YYYY-MM-DD'), TO_CHAR(d,'Day','NLS_DATE_LANGUAGE=KOREAN'),
+    TO_CHAR(n), TO_CHAR(n,'FM999'), TO_NCHAR(n), TO_DATE(s, 'YYYYMMDD'),
+    TO_DATE('2024-02-29'), TO_TIMESTAMP(s,'YYYYMMDD'),
+    TO_TIMESTAMP_TZ('2024-02-29 00:00:00 +09:00','YYYY-MM-DD HH24:MI:SS TZH:TZM'),
+    TO_NUMBER('1.25'), TO_NUMBER(s), TO_NUMBER(s,'99999999'),
+    TO_BINARY_FLOAT(n), TO_BINARY_DOUBLE(n), CAST(s AS DATE)
+    FROM names_input);
+----
+TO_CHAR(d, 'YYYY-MM-DD')
+TO_CHAR(d,'Day','NLS_DATE_LANGUAGE=KOREAN')
+TO_CHAR(n)
+TO_CHAR(n,'FM999')
+TO_NCHAR(n)
+TO_DATE(s, 'YYYYMMDD')
+TO_DATE('2024-02-29')
+TO_TIMESTAMP(s,'YYYYMMDD')
+TO_TIMESTAMP_TZ('2024-02-29 00:00:00 +09:00','YYYY-MM-DD HH24:MI:SS TZH:TZM')
+TO_NUMBER('1.25')
+TO_NUMBER(s)
+TO_NUMBER(s,'99999999')
+TO_BINARY_FLOAT(n)
+TO_BINARY_DOUBLE(n)
+CAST(s AS DATE)
+
+# Nested rewrites, aliases and native calls can coexist in the same projection.
+query T
+SELECT column_name FROM (DESCRIBE SELECT
+    TO_CHAR(TO_DATE(s,'YYYYMMDD'), 'YYYY'), upper(to_char(d,'Mon')),
+    1 + TO_NUMBER('2'), TO_CHAR(d, NULL), TO_CHAR(d, 'YYYY') AS "Year",
+    TO_DATE(s,'YYYYMMDD') converted, displayed: TO_CHAR(n),
+    strftime(d, '%Y'), UPPER(s), t.n FROM names_input t);
+----
+TO_CHAR(TO_DATE(s,'YYYYMMDD'), 'YYYY')
+upper(to_char(d,'Mon'))
+1 + TO_NUMBER('2')
+TO_CHAR(d, NULL)
+Year
+converted
+displayed
+strftime(d, '%Y')
+upper(s)
+n
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT TO_CHAR(COLUMNS(*)) FROM (SELECT 1 AS a, 2 AS b));
+----
+a
+b
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT TO_CHAR(t."날짜", 'YYYY"년"') FROM (SELECT d AS "날짜" FROM names_input) t);
+----
+TO_CHAR(t."날짜", 'YYYY"년"')
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT
+    NVL(n,0), NVL2(n,1,0), DECODE(n,7,'seven','other'), LENGTHB(s),
+    RAWTOHEX(HEXTORAW('0AFF')), LPAD(n,3), TRIM('0' FROM s)
+    FROM names_input);
+----
+NVL(n,0)
+NVL2(n,1,0)
+DECODE(n,7,'seven','other')
+LENGTHB(s)
+RAWTOHEX(HEXTORAW('0AFF'))
+LPAD(n,3)
+TRIM('0' FROM s)
+
+# These forms are translated before the PEG parser sees the statement.
+query T
+SELECT column_name FROM (DESCRIBE SELECT
+    TO_DATE(s DEFAULT NULL ON CONVERSION ERROR, 'YYYYMMDD'),
+    TO_CHAR(TO_DATE("s" DEFAULT NULL ON CONVERSION ERROR,'YYYYMMDD'),'YYYY'),
+    TO_BINARY_DOUBLE(s DEFAULT NULL ON CONVERSION ERROR),
+    VALIDATE_CONVERSION(s AS NUMBER), TO_NUMBER(s DEFAULT NULL ON CONVERSION ERROR) AS "Amount",
+    VALIDATE_CONVERSION(s AS DATE, 'YYYYMMDD') valid_date
+    FROM names_input);
+----
+TO_DATE(s DEFAULT NULL ON CONVERSION ERROR, 'YYYYMMDD')
+TO_CHAR(TO_DATE("s" DEFAULT NULL ON CONVERSION ERROR,'YYYYMMDD'),'YYYY')
+TO_BINARY_DOUBLE(s DEFAULT NULL ON CONVERSION ERROR)
+VALIDATE_CONVERSION(s AS NUMBER)
+Amount
+valid_date
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT
+    LISTAGG(s, ',') WITHIN GROUP (ORDER BY n), MAX(s) KEEP (DENSE_RANK LAST ORDER BY n),
+    STDDEV(n), APPROX_MEDIAN(n) FROM names_input);
+----
+LISTAGG(s, ',') WITHIN GROUP (ORDER BY n)
+MAX(s) KEEP (DENSE_RANK LAST ORDER BY n)
+STDDEV(n)
+APPROX_MEDIAN(n)
+
+statement ok
+CREATE VIEW names_v AS
+SELECT TO_CHAR(d,'YYYY'), TO_DATE(s,'YYYYMMDD'), TO_NUMBER('7') AS num
+FROM names_input WHERE TO_NUMBER(s) > 0;
+
+query TTI
+SELECT "TO_CHAR(d,'YYYY')", "TO_DATE(s,'YYYYMMDD')", num FROM names_v;
+----
+2024	2024-02-29 00:00:00	7
+
+query TI
+SELECT TO_CHAR(d,'YYYY'), COUNT(*) FROM names_input
+GROUP BY TO_CHAR(d,'YYYY') ORDER BY TO_CHAR(d,'YYYY');
+----
+2024	1

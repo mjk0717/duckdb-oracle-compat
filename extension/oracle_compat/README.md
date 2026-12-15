@@ -6,11 +6,20 @@ See the [v1.0.4 compatibility review](COMPATIBILITY-v1.0.4.md) for padding, sign
 
 ## Windows x64 JDBC driver
 
-Download [the v1.0.4 JAR](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.4/duckdb-oracle-compat-jdbc-v1.0.4-windows-x64.jar) and its [SHA-256 checksum](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.4/duckdb-oracle-compat-jdbc-v1.0.4-windows-x64.jar.sha256). The JAR includes the native Windows x64 engine.
+Download [the v1.0.5 JAR](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.5/duckdb-oracle-compat-jdbc-v1.0.5-windows-x64.jar) and its [SHA-256 checksum](https://github.com/mjk0717/duckdb-oracle-compat/releases/download/v1.0.5/duckdb-oracle-compat-jdbc-v1.0.5-windows-x64.jar.sha256). The JAR includes the native Windows x64 engine.
 
 In DBeaver, create a separate driver with this JAR as its only library. Set the driver class to `org.duckdb.DuckDBDriver`. Use `jdbc:duckdb:` for an in-memory database or `jdbc:duckdb:D:/data/example.duckdb` for a file. When upgrading, replace the previous JAR and restart DBeaver to reload the native library.
 
-The following query returns `007`, `700`, SQL NULL and `123.457` in v1.0.4.
+Starting with v1.0.5, unaliased Oracle conversions keep their SQL text as the result column name, including case
+and spacing. For example, the first column below is named `TO_CHAR(TO_DATE('20240229', 'YYYYMMDD'), 'YYYY')`.
+Use an explicit alias such as `year_text` for a stable name in an outer query or a view.
+
+```sql
+SELECT TO_CHAR(TO_DATE('20240229', 'YYYYMMDD'), 'YYYY'),
+       TO_CHAR(DATE '2024-02-29', 'YYYY') AS year_text FROM dual;
+```
+
+The following query returns `007`, `700`, SQL NULL and `123.457`.
 
 ```sql
 SELECT LPAD(7,3,'0'), RPAD(7,3,'0'), LPAD('7',0), '123.4567'::NUMBER FROM dual;
